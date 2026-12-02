@@ -38,8 +38,8 @@ import {
   threadEnvironment,
 } from "./state/threads";
 
-/** Finished chats stay on the overlay this long, so "what ran last" survives a coffee break. */
-const RECENT_DONE_MS = 3 * 60 * 60 * 1000;
+/** Finished chats leave the overlay this long after they finish. */
+const RECENT_DONE_MS = 10 * 60 * 1000;
 const MAX_THREADS = 30;
 const PUBLISH_DELAY_MS = 120;
 
@@ -196,6 +196,9 @@ export function startStatusOverlayFeed(
   const detailSubscriptions = new Map<string, () => void>();
   let lastPayload: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // Nothing else changes when a done chat ages out, so a timer rebuilds at its expiry.
+  let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  let nextExpiry = Infinity;
 
   const publish = (snapshot: StatusOverlaySnapshot | null) => {
     const payload = JSON.stringify(snapshot);
@@ -207,6 +210,7 @@ export function startStatusOverlayFeed(
   };
 
   const build = (): StatusOverlaySnapshot | null => {
+    nextExpiry = Infinity;
     if (!getClientSettings().statusOverlayEnabled) return null;
     const live = registry.get(liveShellEnvironmentIdsAtom);
     const now = Date.now();
@@ -223,7 +227,11 @@ export function startStatusOverlayFeed(
       const needsUser = status === "approval" || status === "input";
       if (!needsUser && effectiveSnoozed(thread, { now: nowIso })) continue;
       const at = lastActivityAt(thread);
-      if (status === "done" && now - Date.parse(at) > RECENT_DONE_MS) continue;
+      if (status === "done") {
+        const expiresAt = Date.parse(at) + RECENT_DONE_MS;
+        if (expiresAt <= now) continue;
+        nextExpiry = Math.min(nextExpiry, expiresAt);
+      }
       const ref = scopeThreadRef(thread.environmentId, thread.id);
       let request: StatusOverlayRequest | undefined;
       if (needsUser) {
@@ -263,6 +271,13 @@ export function startStatusOverlayFeed(
     timer = setTimeout(() => {
       timer = null;
       publish(build());
+      if (expiryTimer !== null) clearTimeout(expiryTimer);
+      expiryTimer = Number.isFinite(nextExpiry)
+        ? setTimeout(() => {
+            expiryTimer = null;
+            schedule();
+          }, nextExpiry - Date.now())
+        : null;
     }, PUBLISH_DELAY_MS);
   }
 
@@ -334,6 +349,7 @@ export function startStatusOverlayFeed(
 
   return () => {
     if (timer !== null) clearTimeout(timer);
+    if (expiryTimer !== null) clearTimeout(expiryTimer);
     for (const unsubscribe of unsubscribes) unsubscribe();
     for (const unsubscribe of detailSubscriptions.values()) unsubscribe();
     for (const unsubscribe of providerSubscriptions.values()) unsubscribe();

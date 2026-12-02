@@ -16,6 +16,7 @@ import { buildStatusOverlayDataUrl } from "../../statusOverlay/StatusOverlayPage
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
   STATUS_OVERLAY_ACTION_CHANNEL,
+  STATUS_OVERLAY_MOVE_CHANNEL,
   STATUS_OVERLAY_PUBLISH_CHANNEL,
   STATUS_OVERLAY_RESIZE_CHANNEL,
   STATUS_OVERLAY_SNAPSHOT_CHANNEL,
@@ -31,6 +32,9 @@ const ResizeRequest = Schema.Struct({
   expanded: Schema.Boolean,
 });
 const decodeResize = Schema.decodeUnknownOption(ResizeRequest);
+const decodeMove = Schema.decodeUnknownOption(
+  Schema.Struct({ dx: Schema.Number, dy: Schema.Number }),
+);
 const decodeAction = Schema.decodeUnknownOption(StatusOverlayAction);
 
 function overlayCopy() {
@@ -95,13 +99,25 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
   let latest: StatusOverlaySnapshot | null = null;
   let feeder: Electron.WebContents | null = null;
 
+  // The top center of the overlay; it grows around this point and the user can drag it.
+  let anchor: Electron.Point | null = null;
+  let size = { width: 60, height: 26 };
+
   const anchorBounds = (width: number, height: number): Electron.Rectangle => {
-    const display = Electron.screen.getPrimaryDisplay().workArea;
-    const w = Math.round(Math.min(MAX_WIDTH, Math.max(60, width)));
-    const h = Math.round(Math.min(MAX_HEIGHT, Math.max(24, height)));
+    const w = Math.round(Math.min(MAX_WIDTH, Math.max(40, width)));
+    const h = Math.round(Math.min(MAX_HEIGHT, Math.max(20, height)));
+    const primary = Electron.screen.getPrimaryDisplay().workArea;
+    const point = anchor ?? {
+      x: Math.round(primary.x + primary.width / 2),
+      y: primary.y + TOP_MARGIN,
+    };
+    // Grown near an edge, the overlay shifts to stay on the display rather than moving its anchor.
+    const area = Electron.screen.getDisplayNearestPoint(point).workArea;
+    const clamp = (value: number, min: number, max: number) =>
+      Math.round(Math.min(Math.max(value, min), Math.max(min, max)));
     return {
-      x: Math.round(display.x + (display.width - w) / 2),
-      y: display.y + TOP_MARGIN,
+      x: clamp(point.x - w / 2, area.x, area.x + area.width - w),
+      y: clamp(point.y, area.y, area.y + area.height - h),
       width: w,
       height: h,
     };
@@ -117,7 +133,7 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
   const ensureOverlay = (): Electron.BrowserWindow => {
     if (overlay !== null && !overlay.isDestroyed()) return overlay;
     const window = new Electron.BrowserWindow({
-      ...anchorBounds(220, 34),
+      ...anchorBounds(size.width, size.height),
       show: false,
       frame: false,
       transparent: true,
@@ -182,13 +198,29 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
 
   const onResize = (event: Electron.IpcMainEvent, raw: unknown) => {
     if (!isOverlaySender(event) || overlay === null) return;
-    const size = Option.getOrNull(decodeResize(raw));
-    if (size === null) return;
+    const request = Option.getOrNull(decodeResize(raw));
+    if (request === null) return;
+    size = { width: request.width, height: request.height };
     const bounds = anchorBounds(size.width, size.height);
     // A capsule when collapsed, a rounded card when open, matching the page.
-    glass?.setCornerRadius(overlay, size.expanded ? 18 : bounds.height / 2);
+    glass?.setCornerRadius(overlay, request.expanded ? 18 : bounds.height / 2);
     overlay.setBounds(bounds, platform === "darwin");
     if (!overlay.isVisible()) overlay.showInactive();
+  };
+
+  const onMove = (event: Electron.IpcMainEvent, raw: unknown) => {
+    if (!isOverlaySender(event) || overlay === null) return;
+    const delta = Option.getOrNull(decodeMove(raw));
+    if (delta === null) return;
+    const current = overlay.getBounds();
+    anchor = {
+      x: Math.round(current.x + current.width / 2 + delta.dx),
+      y: Math.round(current.y + delta.dy),
+    };
+    const bounds = anchorBounds(size.width, size.height);
+    // Dragging into an edge stops at it, so dragging back moves at once.
+    anchor = { x: Math.round(bounds.x + bounds.width / 2), y: bounds.y };
+    overlay.setBounds(bounds, false);
   };
 
   const onAction = (event: Electron.IpcMainEvent, raw: unknown) => {
@@ -201,6 +233,7 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
   };
 
   Electron.ipcMain.on(STATUS_OVERLAY_RESIZE_CHANNEL, onResize);
+  Electron.ipcMain.on(STATUS_OVERLAY_MOVE_CHANNEL, onMove);
   Electron.ipcMain.on(STATUS_OVERLAY_ACTION_CHANNEL, onAction);
 
   yield* ipc.handle(
@@ -242,6 +275,7 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       Electron.ipcMain.removeListener(STATUS_OVERLAY_RESIZE_CHANNEL, onResize);
+      Electron.ipcMain.removeListener(STATUS_OVERLAY_MOVE_CHANNEL, onMove);
       Electron.ipcMain.removeListener(STATUS_OVERLAY_ACTION_CHANNEL, onAction);
       destroy();
     }),

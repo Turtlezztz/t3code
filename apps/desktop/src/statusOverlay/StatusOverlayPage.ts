@@ -133,6 +133,24 @@ html, body {
 .dot.failed { background: var(--failed); }
 .dot.limited { background: var(--limited); }
 @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.mini {
+  position: relative; display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px;
+  white-space: nowrap;
+}
+.art {
+  flex: none; font: 600 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre;
+  color: var(--waiting);
+}
+.art.approval, .art.input { color: var(--attention); }
+.art.working { color: var(--working); }
+.art.done { color: var(--done); }
+.art.failed { color: var(--failed); }
+.art.limited { color: var(--limited); }
+.mini .badge { min-width: 15px; height: 15px; font-size: 9.5px; }
+.mini .warn { font-size: 10.5px; }
+.pill .art { margin-right: 1px; }
+.grab { cursor: grab; }
+.dragging, .dragging * { cursor: grabbing !important; }
 .panel { position: relative; width: 340px; padding: 0 6px 6px; }
 .panel .pill { padding-left: 8px; padding-right: 8px; max-width: none; }
 .section { padding: 4px 4px 2px; color: var(--fg-faint); font-size: 10px; font-weight: 600;
@@ -188,11 +206,17 @@ const STATUS_LABEL = {
 };
 const MAX_ROWS = 8;
 const root = document.getElementById("root");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let snapshot = { threads: [], limits: [] };
-let expanded = false;
+// "mini" is the face alone, hover adds the status text, a click opens the panel.
+let mode = "mini";
 let hoverTimer = 0;
 let lastAttentionKeys = new Set();
 let arrivedUntil = 0;
+let frame = 0;
+let ticker = 0;
+let drag = null;
+let swallowClick = false;
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
@@ -218,30 +242,65 @@ const key = (t) => t.environmentId + "/" + t.threadId;
 const needsYou = (t) => t.status === "approval" || t.status === "input";
 const windowName = (l) => (l.window === "weekly" ? COPY.weekly : COPY.session);
 
-function pillHtml(inPanel) {
-  const asks = snapshot.threads.filter(needsYou);
+const ART = {
+  approval: "(O_O) !", input: "(O_O) ?", failed: "(x_x)", limited: "(;_;)", done: "(^_^)",
+  idle: "(-_-) zZ",
+};
+const SPIN = "|/-\\";
+// Every frame is the same width, so the window never resizes while it animates.
+const workingFrame = () => "(" + (frame % 16 === 15 ? "-_-" : "o_o") + ") " + SPIN[frame % SPIN.length];
+
+/** What the face shows: anything asking for you, else anything running, else how the last chat ended. */
+function mood() {
+  const ask = snapshot.threads.find(needsYou);
+  if (ask) return ask.status;
+  if (snapshot.threads.some((t) => t.status === "working")) return "working";
+  const latest = snapshot.threads[0];
+  if (latest && (latest.status === "failed" || latest.status === "limited" || latest.status === "done")) {
+    return latest.status;
+  }
+  return "idle";
+}
+
+const artHtml = (m) =>
+  '<span class="art ' + m + '">' + esc(m === "working" ? workingFrame() : ART[m]) + "</span>";
+
+function warnHtml() {
   const lowest = snapshot.limits.reduce((a, l) => (a === null || l.leftPercent < a.leftPercent ? l : a), null);
-  const warn = lowest === null ? "" :
+  return lowest === null ? "" :
     '<span class="warn" title="' + esc(lowest.provider + " · " + windowName(lowest)) + '">⚠ ' +
     Math.round(lowest.leftPercent) + "%</span>";
+}
+
+function miniHtml() {
+  const asks = snapshot.threads.filter(needsYou);
+  return '<div class="mini">' + artHtml(mood()) +
+    (asks.length > 1 ? '<span class="badge">' + asks.length + "</span>" : "") + warnHtml() + "</div>";
+}
+
+function pillHtml(inPanel) {
+  const asks = snapshot.threads.filter(needsYou);
+  const face = artHtml(mood());
+  const warn = warnHtml();
+  const act = inPanel ? ' data-act="collapse"' : "";
   if (asks.length > 0 && inPanel) {
     // The cards below say what each one wants; the header only counts them.
-    return '<div class="pill"><span class="dot approval"></span><span class="label">' +
+    return '<div class="pill grab"' + act + ">" + face + '<span class="label">' +
       esc(COPY.needYou.replace("{count}", String(asks.length))) + "</span>" + warn + "</div>";
   }
   if (asks.length > 0) {
     const first = asks[0];
-    return '<div class="pill"><span class="dot ' + first.status + '"></span>' +
+    return '<div class="pill">' + face +
       '<span class="label">' + esc(STATUS_LABEL[first.status]) + "</span>" +
       '<span class="title">' + esc(first.title) + "</span>" +
       (asks.length > 1 ? '<span class="badge">' + asks.length + "</span>" : "") + warn + "</div>";
   }
   const latest = snapshot.threads[0];
   if (latest === undefined) {
-    return '<div class="pill"><span class="dot"></span><span class="title">' + esc(COPY.noChats) +
-      "</span>" + warn + "</div>";
+    return '<div class="pill' + (inPanel ? " grab" : "") + '"' + act + ">" + face +
+      '<span class="title">' + esc(COPY.noChats) + "</span>" + warn + "</div>";
   }
-  return '<div class="pill"><span class="dot ' + latest.status + '"></span>' +
+  return '<div class="pill' + (inPanel ? " grab" : "") + '"' + act + ">" + face +
     '<span class="label">' + esc(STATUS_LABEL[latest.status]) + "</span>" +
     '<span class="title">' + esc(latest.title) + "</span>" +
     (inPanel ? "" : '<span class="meta">' + esc(ago(latest.at)) + "</span>") + warn + "</div>";
@@ -283,8 +342,10 @@ function render() {
   if ([...attentionKeys].some((k) => !lastAttentionKeys.has(k))) arrivedUntil = Date.now() + 1000;
   lastAttentionKeys = attentionKeys;
   const classes = "glass" + (attention ? " attention" : "") + (Date.now() < arrivedUntil ? " arrived" : "");
-  if (!expanded) {
-    root.innerHTML = '<div class="' + classes + '">' + pillHtml(false) + "</div>";
+  if (mode === "mini") {
+    root.innerHTML = '<div class="' + classes + ' grab">' + miniHtml() + "</div>";
+  } else if (mode === "pill") {
+    root.innerHTML = '<div class="' + classes + ' grab">' + pillHtml(false) + "</div>";
   } else {
     const rest = snapshot.threads.filter((t) => !needsYou(t));
     const shown = rest.slice(0, MAX_ROWS);
@@ -305,28 +366,86 @@ function render() {
     root.innerHTML = html;
   }
   const glass = root.firstElementChild;
+  const expanded = mode === "panel";
   // A capsule when collapsed, a rounded card when open.
-  glass.style.borderRadius = expanded ? "18px" : "17px";
+  glass.style.borderRadius = expanded ? "18px" : "999px";
   const box = glass.getBoundingClientRect();
   window.statusOverlay.resize({ width: Math.ceil(box.width), height: Math.ceil(box.height), expanded });
+  syncTicker();
 }
 
-function setExpanded(next) {
+// Only a working face moves; an idle one stays still and costs nothing.
+function syncTicker() {
+  const animate = mood() === "working" && !reducedMotion.matches;
+  if (animate && ticker === 0) {
+    ticker = setInterval(() => {
+      frame += 1;
+      const text = workingFrame();
+      for (const el of root.querySelectorAll(".art.working")) el.textContent = text;
+    }, 220);
+  } else if (!animate && ticker !== 0) {
+    clearInterval(ticker);
+    ticker = 0;
+  }
+}
+
+function setMode(next, delay) {
   clearTimeout(hoverTimer);
   hoverTimer = setTimeout(() => {
-    if (expanded === next) return;
-    expanded = next;
+    if (mode === next) return;
+    mode = next;
     render();
-  }, next ? 60 : 280);
+  }, delay);
 }
 
-document.documentElement.addEventListener("mouseenter", () => setExpanded(true));
-document.documentElement.addEventListener("mouseleave", () => setExpanded(false));
+document.documentElement.addEventListener("mouseenter", () => {
+  clearTimeout(hoverTimer);
+  if (mode === "mini") setMode("pill", 60);
+});
+document.documentElement.addEventListener("mouseleave", () => {
+  if (drag === null) setMode("mini", 280);
+});
+
+// Dragging moves the window by screen deltas; a press that never moves is a click.
+root.addEventListener("pointerdown", (event) => {
+  swallowClick = false;
+  if (event.button !== 0 || !event.target.closest(".grab") || event.target.closest("button")) return;
+  drag = { id: event.pointerId, x: event.screenX, y: event.screenY, moved: false };
+});
+root.addEventListener("pointermove", (event) => {
+  if (drag === null || event.pointerId !== drag.id) return;
+  const dx = event.screenX - drag.x;
+  const dy = event.screenY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  if (!drag.moved) {
+    // Captured only once it is a drag, so a plain click keeps its real target.
+    root.setPointerCapture(event.pointerId);
+    document.documentElement.classList.add("dragging");
+  }
+  drag.moved = true;
+  drag.x = event.screenX;
+  drag.y = event.screenY;
+  window.statusOverlay.move({ dx, dy });
+});
+const endDrag = (event) => {
+  if (drag === null || event.pointerId !== drag.id) return;
+  swallowClick = drag.moved;
+  drag = null;
+  document.documentElement.classList.remove("dragging");
+};
+root.addEventListener("pointerup", endDrag);
+root.addEventListener("pointercancel", endDrag);
+
 root.addEventListener("click", (event) => {
+  if (swallowClick) { swallowClick = false; return; }
   const target = event.target.closest("[data-act]");
-  if (!target) return;
+  if (!target) {
+    if (mode !== "panel") setMode("panel", 0);
+    return;
+  }
   const act = target.getAttribute("data-act");
   if (act === "hide") { window.statusOverlay.act({ type: "hide" }); return; }
+  if (act === "collapse") { setMode("pill", 0); return; }
   const host = target.closest("[data-key]");
   if (!host) return;
   const thread = snapshot.threads.find((t) => key(t) === host.getAttribute("data-key"));
@@ -347,8 +466,9 @@ window.statusOverlay.onSnapshot((next) => {
   snapshot = next;
   render();
 });
+reducedMotion.addEventListener("change", syncTicker);
 // Keeps "2m ago" honest without a snapshot.
-setInterval(() => { if (!expanded) render(); }, 30000);
+setInterval(() => { if (mode === "pill") render(); }, 30000);
 render();
 `;
 
