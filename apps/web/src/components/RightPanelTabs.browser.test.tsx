@@ -442,6 +442,32 @@ async function pressModT() {
 }
 
 describe("add surface launcher", () => {
+  it("offers the activity tab from the empty panel only where a thread can report on itself", async () => {
+    const onAddActivity = vi.fn();
+    const tabs = (offered: boolean) => (
+      <RightPanelTabs
+        {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+        open
+        surfaces={[]}
+        activeSurfaceId={null}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onAddActivity={offered ? onAddActivity : undefined}
+      >
+        {null}
+      </RightPanelTabs>
+    );
+    await using screen = await render(tabs(false));
+    await expect.element(screen.getByText("Files", { exact: true })).toBeVisible();
+    expect(screen.getByText("Activity", { exact: true }).query()).toBeNull();
+    await userEvent.keyboard("a");
+    expect(onAddActivity).not.toHaveBeenCalled();
+
+    await screen.rerender(tabs(true));
+    await expect.element(screen.getByText("Activity", { exact: true })).toBeVisible();
+    await userEvent.keyboard("a");
+    expect(onAddActivity).toHaveBeenCalledTimes(1);
+  });
+
   it("hides the button, closes the open menu and stops taking Mod+T and the desktop menu action once no surface can be added", async () => {
     const menuListeners = new Set<(action: string) => void>();
     using _bridge = stubGlobal("desktopBridge", {

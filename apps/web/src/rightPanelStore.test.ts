@@ -513,6 +513,28 @@ describe("rightPanelStore", () => {
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
 
+  it("keeps one activity tab per thread through reopen, close and a reload", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "activity");
+    store.open(refA, "files");
+    store.open(refA, "activity");
+
+    const opened = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(opened.surfaces.map((surface) => surface.id)).toEqual(["activity", "files"]);
+    expect(opened.activeSurfaceId).toBe("activity");
+    const migrated = migratePersistedRightPanelState({ byThreadKey: { "env-1:thread-A": opened } });
+    expect(
+      selectThreadRightPanelState(migrated.byThreadKey, refA).surfaces.map((surface) => surface.id),
+    ).toEqual(["activity", "files"]);
+
+    store.closeSurface(refA, "activity");
+    expect(
+      useClosedViewStore
+        .getState()
+        .entries.map((entry) => entry.kind === "panel-tab" && entry.surface.id),
+    ).toEqual(["activity"]);
+  });
+
   it("restores a saved maximized panel during migration", () => {
     const migrated = migratePersistedRightPanelState({
       byThreadKey: {
