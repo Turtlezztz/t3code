@@ -48,7 +48,9 @@ export const ComputerScreenshotTool = Tool.make("computer_screenshot", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse)
+  // Listed only when the user turned computer use on, so loading them up front costs nothing else.
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
 const ComputerActTool = Tool.make("computer_act", {
   description: `Use the user's Mac as they would: click, double_click, right_click or drag at ${COORDINATES}, type text into the focused field, or press a key. The user sees it happen. Use files, shell and preview tools where they fit; this is for apps they cannot reach.`,
@@ -78,7 +80,9 @@ const ComputerActTool = Tool.make("computer_act", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse)
+  // Listed only when the user turned computer use on, so loading them up front costs nothing else.
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
 const ComputerPointTool = Tool.make("computer_point", {
   description: `Show the user where something is: an orange pointer with an optional label appears on their screen at ${COORDINATES} for a few seconds. It does not click. To guide the user through steps, set waitForClick and point at each step after they click the last one.`,
@@ -106,7 +110,9 @@ const ComputerPointTool = Tool.make("computer_point", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse)
+  // Listed only when the user turned computer use on, so loading them up front costs nothing else.
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
 export const ComputerScreenshotToolkit = Toolkit.make(ComputerScreenshotTool);
 

@@ -36,8 +36,8 @@ const OSASCRIPT = "/usr/bin/osascript";
 const SCREENCAPTURE = "/usr/sbin/screencapture";
 const SIPS = "/usr/bin/sips";
 const POINTER_SECONDS = 4;
-// How long the pointer stays after computer_act, so the user sees where it acted.
-const ACT_POINTER_SECONDS = 1.5;
+// How long the pointer stays after computer_act or the user's click, so the user sees it.
+const ACT_POINTER_SECONDS = 3;
 // Under the shortest MCP tool timeout among providers; the agent can point again to keep waiting.
 const WAIT_FOR_CLICK_SECONDS = 50;
 const MAX_REMEMBERED_THREADS = 256;
@@ -403,7 +403,7 @@ const make = Effect.fn("ComputerUse.make")(function* () {
     const reply = yield* perform({
       steps: [{ type: "pointer", x: at.x, y: at.y }],
       label: input.label,
-      hold: POINTER_SECONDS,
+      hold: input.waitForClick ? ACT_POINTER_SECONDS : POINTER_SECONDS,
       ...(input.waitForClick ? { waitForClick: WAIT_FOR_CLICK_SECONDS } : {}),
     });
     const target = `${formatPoint(input.x, input.y)} on ${geometry.label}`;

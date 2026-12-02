@@ -155,6 +155,9 @@ it.effect(
       expect(alwaysLoad).toEqual([
         ["t3_background_wait", { "anthropic/alwaysLoad": true }],
         ["request_secret", { "anthropic/alwaysLoad": true }],
+        ["computer_act", { "anthropic/alwaysLoad": true }],
+        ["computer_point", { "anthropic/alwaysLoad": true }],
+        ["computer_screenshot", { "anthropic/alwaysLoad": true }],
         ["send_to_user", { "anthropic/alwaysLoad": true }],
       ]);
     }).pipe(Effect.provide(layerAdvertisedTools)),

@@ -77,6 +77,7 @@ export const MAC_POINTER_SCRIPT = `
 ObjC.import("AppKit");
 ObjC.import("CoreGraphics");
 ObjC.import("QuartzCore");
+ObjC.import("ApplicationServices");
 ObjC.bindFunction("CGPreflightPostEventAccess", ["bool", []]);
 ObjC.bindFunction("CGRequestPostEventAccess", ["bool", []]);
 ObjC.bindFunction("CGEventKeyboardSetUnicodeString", ["void", ["void *", "unsigned long", "void *"]]);
@@ -235,9 +236,8 @@ function show(at) {
   win.animator.alphaValue = 1;
 }
 
-// Eases the pointer, and with moveMouse the real mouse, to a point over a time that grows with
-// the distance, frame by frame so both stay together.
-function glide(to, moveMouse) {
+// Eases the pointer to a point over a time that grows with the distance.
+function glide(to) {
   const from = visible ? current : mouseLocation();
   show(from);
   const distance = Math.hypot(to.x - from.x, to.y - from.y);
@@ -251,10 +251,6 @@ function glide(to, moveMouse) {
       const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
       const point = { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased };
       place(point);
-      if (moveMouse) {
-        const event = $.CGEventCreateMouseEvent(null, 5, $.CGPointMake(point.x, point.y), 0);
-        $.CGEventPost($.kCGHIDEventTap, event);
-      }
       if (t >= 1) break;
       pump(1 / 120);
     }
@@ -293,21 +289,78 @@ function ripple(button) {
 }
 const rings = [];
 
+// The app that would take a click at a point, by the Accessibility hit test, when the point is
+// in one of its ordinary windows. Not over the menu bar, the Dock and other system layers, which
+// only take clicks from the real cursor. The window list alone is no use: the Dock keeps an
+// invisible full-screen window above every app.
+function appUnder(at) {
+  const element = Ref();
+  if ($.AXUIElementCopyElementAtPosition($.AXUIElementCreateSystemWide(), at.x, at.y, element) !== 0) return undefined;
+  const owner = Ref();
+  if ($.AXUIElementGetPid(element[0], owner) !== 0) return undefined;
+  const pid = Number(owner[0]);
+  const list = $.CGWindowListCopyWindowInfo(
+    $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements,
+    $.kCGNullWindowID,
+  );
+  $.CFMakeCollectable(list);
+  const count = $.CFArrayGetCount(list);
+  for (let i = 0; i < count; i++) {
+    const w = ObjC.castRefToObject($.CFArrayGetValueAtIndex(list, i));
+    if (Number(w.objectForKey("kCGWindowOwnerPID").js) !== pid) continue;
+    const b = ObjC.deepUnwrap(w.objectForKey("kCGWindowBounds"));
+    if (at.x < b.X || at.y < b.Y || at.x > b.X + b.Width || at.y > b.Y + b.Height) continue;
+    return Number(w.objectForKey("kCGWindowLayer").js) === 0 ? pid : undefined;
+  }
+  return undefined;
+}
+
+// Mouse input goes straight to the app under the pointer so the user keeps their cursor. Clicks
+// outside app windows need the real cursor, which then goes back where the user left it.
+let target;
+function postMouse(step) {
+  const at = { x: step.x, y: step.y };
+  if (step.event === "move") {
+    glide(at);
+    target = { pid: appUnder(at) };
+    if (target.pid === undefined) target.restore = mouseLocation();
+    else {
+      // Clicks posted to an app do not bring it forward, and typing goes to the frontmost app.
+      const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(target.pid);
+      if (!app.isNil() && !app.active) {
+        const element = $.AXUIElementCreateApplication(target.pid);
+        $.AXUIElementSetAttributeValue(element, $("AXFrontmost"), $.kCFBooleanTrue);
+        wait(0.15);
+      }
+      const hover = $.CGEventCreateMouseEvent(null, 5, $.CGPointMake(at.x, at.y), 0);
+      $.CGEventPostToPid(target.pid, hover);
+    }
+    return;
+  }
+  show(at);
+  place(at);
+  const event = $.CGEventCreateMouseEvent(
+    null,
+    MOUSE[step.button][step.event],
+    $.CGPointMake(step.x, step.y),
+    step.button === "right" ? 1 : 0,
+  );
+  if (step.clickState) $.CGEventSetIntegerValueField(event, $.kCGMouseEventClickState, step.clickState);
+  if (target && target.pid !== undefined) $.CGEventPostToPid(target.pid, event);
+  else $.CGEventPost($.kCGHIDEventTap, event);
+  if (step.event === "down") ripple(step.button);
+}
+
+function restoreCursor() {
+  if (target && target.restore) {
+    $.CGWarpMouseCursorPosition($.CGPointMake(target.restore.x, target.restore.y));
+  }
+  target = undefined;
+}
+
 function post(step) {
   if (step.type === "mouse") {
-    const at = { x: step.x, y: step.y };
-    if (step.event === "move") return glide(at, true);
-    show(at);
-    place(at);
-    const event = $.CGEventCreateMouseEvent(
-      null,
-      MOUSE[step.button][step.event],
-      $.CGPointMake(step.x, step.y),
-      step.button === "right" ? 1 : 0,
-    );
-    if (step.clickState) $.CGEventSetIntegerValueField(event, $.kCGMouseEventClickState, step.clickState);
-    $.CGEventPost($.kCGHIDEventTap, event);
-    if (step.event === "down") ripple(step.button);
+    postMouse(step);
   } else if (step.type === "key") {
     const event = $.CGEventCreateKeyboardEvent(null, step.keyCode, step.down);
     $.CGEventSetFlags(event, step.flags);
@@ -330,12 +383,16 @@ function perform(command) {
     return "permission";
   }
   setLabel(command.label);
-  for (const step of command.steps) {
-    if (step.type === "wait") wait(step.seconds);
-    else if (step.type === "pointer") {
-      if (step.x === undefined) show(visible ? current : mouseLocation());
-      else glide({ x: step.x, y: step.y }, false);
-    } else post(step);
+  try {
+    for (const step of command.steps) {
+      if (step.type === "wait") wait(step.seconds);
+      else if (step.type === "pointer") {
+        if (step.x === undefined) show(visible ? current : mouseLocation());
+        else glide({ x: step.x, y: step.y });
+      } else post(step);
+    }
+  } finally {
+    restoreCursor();
   }
   if (command.waitForClick) return awaitClick(command);
   hideAt = now() + command.hold;
@@ -353,7 +410,7 @@ function awaitClick(command) {
     const down = Number($.NSEvent.pressedMouseButtons) !== 0;
     if (down && !wasDown) press = mouseLocation();
     if (!down && press) {
-      hideAt = now();
+      hideAt = now() + command.hold;
       return "clicked " + press.x + " " + press.y;
     }
     wasDown = down;

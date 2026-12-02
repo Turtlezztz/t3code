@@ -745,6 +745,10 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
       name: tool.name,
       description: Tool.getDescription(tool),
       inputSchema: advertisedJsonSchema(tool),
+      ...Context.getOption(tool.annotations, Tool.Meta).pipe(
+        Option.map((_meta) => ({ _meta })),
+        Option.getOrUndefined,
+      ),
       annotations: {
         ...Context.getOption(tool.annotations, Tool.Title).pipe(
           Option.map((title) => ({ title })),
@@ -947,6 +951,10 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
       name: tool.name,
       description: Tool.getDescription(tool),
       inputSchema: advertisedJsonSchema(tool),
+      ...Context.getOption(tool.annotations, Tool.Meta).pipe(
+        Option.map((_meta) => ({ _meta })),
+        Option.getOrUndefined,
+      ),
       annotations: {
         ...Context.getOption(tool.annotations, Tool.Title).pipe(
           Option.map((title) => ({ title })),
