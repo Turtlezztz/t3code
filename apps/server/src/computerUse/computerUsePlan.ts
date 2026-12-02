@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 const MAX_IMAGE_LONG_EDGE = 1280;
 const MAX_IMAGE_SHORT_EDGE = 800;
 const MAX_TEXT_CHUNK = 20;
-const DRAG_STEPS = 20;
+const DRAG_STEPS = 30;
 
 const Rect = { x: Schema.Number, y: Schema.Number, width: Schema.Number, height: Schema.Number };
 
@@ -343,7 +343,7 @@ export function inputSteps(action: ComputerAction): ReadonlyArray<InputStep> {
             x: from.x + (to.x - from.x) * t,
             y: from.y + (to.y - from.y) * t,
           },
-          pause(0.01),
+          pause(1 / 60),
         );
       }
       return [

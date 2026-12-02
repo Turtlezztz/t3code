@@ -1,36 +1,42 @@
 import type { ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Clock from "effect/Clock";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FiberHandle from "effect/FiberHandle";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
 import {
   type CaptureGeometry,
   type ComputerAction,
+  type InputStep,
   fitImageSize,
   inputSteps,
   MacInspection,
   parseKeyCombo,
   pngSize,
   resolveCaptureTarget,
-  type ScreenPoint,
   toScreenPoint,
 } from "./computerUsePlan.ts";
-import { MAC_INPUT_SCRIPT, MAC_INSPECT_SCRIPT, MAC_POINTER_SCRIPT } from "./macScripts.ts";
+import { MAC_INSPECT_SCRIPT, MAC_POINTER_SCRIPT } from "./macScripts.ts";
 
 const OSASCRIPT = "/usr/bin/osascript";
 const SCREENCAPTURE = "/usr/sbin/screencapture";
 const SIPS = "/usr/bin/sips";
 const POINTER_SECONDS = 4;
-// A point soon after another glides from it, so the user can follow the pointer.
-const POINTER_GLIDE_WINDOW_MS = 10_000;
+// How long the pointer stays after computer_act, so the user sees where it acted.
+const ACT_POINTER_SECONDS = 1.5;
 const MAX_REMEMBERED_THREADS = 256;
 
 export class ComputerUseError extends Schema.TaggedError<ComputerUseError>()("ComputerUseError", {
@@ -97,7 +103,25 @@ export class ComputerUse extends Context.Service<
 
 const invalid = (detail: string) => new ComputerUseError({ reason: "invalid", detail });
 const failed = (detail: string) => new ComputerUseError({ reason: "failed", detail });
+const encodeCommand = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeInspection = Schema.decodeUnknownEffect(Schema.fromJsonString(MacInspection));
+
+type PointerStep = { readonly type: "pointer"; readonly x?: number; readonly y?: number };
+
+const actLabel = (input: ComputerActInput) => {
+  switch (input.action) {
+    case "double_click":
+      return "Double-click";
+    case "right_click":
+      return "Right-click";
+    case "type":
+      return "Typing";
+    case "key":
+      return `Pressing ${input.key}`;
+    default:
+      return undefined;
+  }
+};
 
 const formatPoint = (x: number, y: number) => `(${Math.round(x)}, ${Math.round(y)})`;
 
@@ -106,9 +130,9 @@ const make = Effect.fn("ComputerUse.make")(function* () {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const pointer = yield* FiberHandle.make<void, never>();
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const serviceScope = yield* Effect.scope;
   const geometries = new Map<ThreadId, CaptureGeometry>();
-  let lastPoint: (ScreenPoint & { readonly at: number }) | undefined;
 
   const requireMac =
     platform === "darwin"
@@ -136,6 +160,77 @@ const make = Effect.fn("ComputerUse.make")(function* () {
 
   const osascript = (script: string, input: unknown, timeout: Duration.Input = "15 seconds") =>
     run(OSASCRIPT, ["-l", "JavaScript", "-e", script, JSON.stringify(input)], timeout);
+
+  // One long-lived helper draws the pointer and posts input, so the pointer glides between
+  // calls instead of reappearing, and a click lands as the pointer arrives.
+  const helperLock = yield* Semaphore.make(1);
+  let helper:
+    | {
+        readonly scope: Scope.Closeable;
+        readonly outgoing: Queue.Queue<Uint8Array, Cause.Done>;
+        readonly replies: Queue.Queue<string, ComputerUseError>;
+      }
+    | undefined;
+
+  const startHelper = Effect.gen(function* () {
+    const scope = yield* Scope.fork(serviceScope);
+    const child = yield* spawner
+      .spawn(
+        ChildProcess.make(OSASCRIPT, ["-l", "JavaScript", "-e", MAC_POINTER_SCRIPT], {
+          forceKillAfter: "1 second",
+        }),
+      )
+      .pipe(Scope.provide(scope));
+    const outgoing = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+    const replies = yield* Queue.unbounded<string, ComputerUseError>();
+    yield* child.stdout.pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runForEach((line) => Queue.offer(replies, line)),
+      Effect.ignore,
+      Effect.ensuring(Queue.fail(replies, failed("The computer use helper stopped."))),
+      Effect.forkIn(scope),
+    );
+    yield* child.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkIn(scope));
+    yield* Stream.fromQueue(outgoing).pipe(
+      Stream.run(child.stdin),
+      Effect.ignore,
+      Effect.forkIn(scope),
+    );
+    return { scope, outgoing, replies };
+  });
+
+  const stopHelper = Effect.suspend(() => {
+    const running = helper;
+    helper = undefined;
+    return running === undefined ? Effect.void : Scope.close(running.scope, Exit.void);
+  });
+
+  const perform = Effect.fn("ComputerUse.perform")(function* (command: {
+    readonly steps: ReadonlyArray<InputStep | PointerStep>;
+    readonly label?: string | undefined;
+    readonly hold: number;
+  }) {
+    const line = yield* encodeCommand(command).pipe(
+      Effect.mapError((error) => failed(`Could not encode the command: ${error.message}`)),
+    );
+    helper ??= yield* startHelper.pipe(
+      Effect.mapError((error) => failed(`Could not start osascript: ${error.message}`)),
+    );
+    const { outgoing, replies } = helper;
+    yield* Queue.offer(outgoing, new TextEncoder().encode(`${line}\n`));
+    const reply = yield* Queue.take(replies).pipe(
+      Effect.timeoutOrElse({
+        duration: `${15 + Math.ceil(command.steps.length / 50)} seconds`,
+        orElse: () => Effect.fail(failed("The computer use helper did not answer.")),
+      }),
+      Effect.tapError(() => stopHelper),
+    );
+    if (reply === "permission") {
+      return yield* new ComputerUseError({ reason: "permission", detail: ACCESSIBILITY_DENIED });
+    }
+    if (reply !== "ok") return yield* failed(`The computer use helper failed: ${reply}`);
+  }, helperLock.withPermits(1));
 
   const remember = (threadId: ThreadId, geometry: CaptureGeometry) => {
     geometries.delete(threadId);
@@ -280,14 +375,13 @@ const make = Effect.fn("ComputerUse.make")(function* () {
       }
     }
     const steps = inputSteps(action);
-    const result = yield* osascript(
-      MAC_INPUT_SCRIPT,
-      steps,
-      `${15 + Math.ceil(steps.length / 50)} seconds` as const,
-    );
-    if (result === "permission") {
-      return yield* new ComputerUseError({ reason: "permission", detail: ACCESSIBILITY_DENIED });
-    }
+    // Typing and keys land in the focused app, so the pointer only shows that it is acting.
+    const typing = input.action === "type" || input.action === "key";
+    yield* perform({
+      steps: typing ? [{ type: "pointer" }, ...steps] : steps,
+      label: actLabel(input),
+      hold: ACT_POINTER_SECONDS,
+    });
     return `${done} Take a screenshot to see the result.`;
   });
 
@@ -295,24 +389,11 @@ const make = Effect.fn("ComputerUse.make")(function* () {
     yield* requireMac;
     const geometry = yield* geometryOf(input.threadId);
     const at = yield* screenPoint(geometry, input, "x and y");
-    const now = yield* Clock.currentTimeMillis;
-    const from =
-      lastPoint !== undefined && now - lastPoint.at < POINTER_GLIDE_WINDOW_MS
-        ? { fromX: lastPoint.x, fromY: lastPoint.y }
-        : {};
-    lastPoint = { ...at, at: now };
-    // The handle interrupts the previous pointer, which stops its osascript.
-    yield* FiberHandle.run(
-      pointer,
-      osascript(
-        MAC_POINTER_SCRIPT,
-        { x: at.x, y: at.y, label: input.label, seconds: POINTER_SECONDS, ...from },
-        `${POINTER_SECONDS + 10} seconds` as const,
-      ).pipe(
-        Effect.asVoid,
-        Effect.catch((error) => Effect.logWarning("computer use pointer failed", { error })),
-      ),
-    );
+    yield* perform({
+      steps: [{ type: "pointer", x: at.x, y: at.y }],
+      label: input.label,
+      hold: POINTER_SECONDS,
+    });
     return `Pointing at ${formatPoint(input.x, input.y)} on ${geometry.label} for ${POINTER_SECONDS} seconds.`;
   });
 

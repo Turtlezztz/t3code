@@ -417,13 +417,15 @@ function ComputerUseRow() {
       serverScoped
       {...searchableSetting("computer-use-alpha")}
       settingKeys={["computerUseEnabled"]}
-      description={gt`Let agents see this Mac's screen and point at things on it. Agents in full-access threads can also click and type. macOS asks for Screen Recording and Accessibility access the first time. Applies to new agent sessions.`}
+      description={gt(
+        "Let agents see this Mac's screen and point at things on it. Agents in full-access threads can also click and type. macOS asks for Screen Recording and Accessibility access the first time. Applies to new agent sessions.",
+      )}
       control={
         <ScopedSwitch
           settingKeys={["computerUseEnabled"]}
           checked={settings.computerUseEnabled}
           onCheckedChange={(checked) => updateSettings({ computerUseEnabled: Boolean(checked) })}
-          aria-label={gt`Computer use`}
+          aria-label={gt("Computer use")}
         />
       }
     />
