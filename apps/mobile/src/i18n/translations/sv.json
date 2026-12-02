@@ -5706,5 +5706,8 @@
   "99451a5d2d40440f": "Återkallad av {by}.",
   "3ee30a50b70fffab": "Återkallad av {by}: {reason}",
   "201490988858b511": "återkallad av {by}",
-  "46d614fa7b4bf1e5": "Arbetsflödeskörningar"
+  "46d614fa7b4bf1e5": "Arbetsflödeskörningar",
+  "345c259eebde683f": "Låt agenter se en Macs skärm och peka på saker på den. Agenter i trådar med full åtkomst kan också klicka och skriva. Första gången ber macOS om åtkomst till skärminspelning och hjälpmedel. Gäller nya agentsessioner.",
+  "a5b30c2e3306f056": "{count, plural, one {Använde datorn {count} gång} other {Använde datorn {count} gånger}}",
+  "b213e0c4d1845b79": "{count, plural, one {Försökte använda datorn {count} gång} other {Försökte använda datorn {count} gånger}}"
 }

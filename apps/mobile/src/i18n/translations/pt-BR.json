@@ -5700,5 +5700,8 @@
   "99451a5d2d40440f": "Retirada por {by}.",
   "3ee30a50b70fffab": "Retirada por {by}: {reason}",
   "201490988858b511": "retirada por {by}",
-  "46d614fa7b4bf1e5": "Execuções de workflow"
+  "46d614fa7b4bf1e5": "Execuções de workflow",
+  "345c259eebde683f": "Permite que agentes vejam a tela de um Mac e apontem para itens nela. Agentes em threads com acesso total também podem clicar e digitar. Na primeira vez, o macOS pede acesso a Gravação de Tela e Acessibilidade. Vale para novas sessões de agentes.",
+  "a5b30c2e3306f056": "{count, plural, one {Usou o computador {count} vez} other {Usou o computador {count} vezes}}",
+  "b213e0c4d1845b79": "{count, plural, one {Tentou usar o computador {count} vez} other {Tentou usar o computador {count} vezes}}"
 }

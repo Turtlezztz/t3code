@@ -65,6 +65,15 @@ export function SettingsLabsRouteScreen() {
             "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
           )}
         />
+        <MachineBetaSection
+          title={gt("Computer use")}
+          icon="desktopcomputer"
+          capability="computerUse"
+          setting="computerUseEnabled"
+          description={gt(
+            "Let agents see a Mac's screen and point at things on it. Agents in full-access threads can also click and type. macOS asks for Screen Recording and Accessibility access the first time. Applies to new agent sessions.",
+          )}
+        />
         <AgentFeedbackSection />
       </ScrollView>
     </SettingsScreen>
@@ -264,7 +273,10 @@ export function NewThreadSettingsSection() {
   );
 }
 
-type MachineBetaSetting = "linkedEnvironmentsEnabled" | "fastWorktreeCheckout";
+type MachineBetaSetting =
+  | "linkedEnvironmentsEnabled"
+  | "fastWorktreeCheckout"
+  | "computerUseEnabled";
 
 const AGENT_FEEDBACK_CHOICES: ReadonlyArray<{
   readonly mode: AgentFeedbackMode;
@@ -358,7 +370,7 @@ function MachineBetaSection({
 }: {
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
-  readonly capability: "peerLinks" | "fastWorktreeCheckout";
+  readonly capability: "peerLinks" | "fastWorktreeCheckout" | "computerUse";
   readonly setting: MachineBetaSetting;
   readonly description: string;
 }) {
@@ -398,12 +410,7 @@ function MachineBetaSection({
               onValueChange={(value) =>
                 void updateSettings({
                   environmentId: environment.environmentId,
-                  input: {
-                    patch:
-                      setting === "linkedEnvironmentsEnabled"
-                        ? { linkedEnvironmentsEnabled: value }
-                        : { fastWorktreeCheckout: value },
-                  },
+                  input: { patch: { [setting]: value } },
                 })
               }
             />

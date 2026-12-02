@@ -5708,5 +5708,8 @@
   "99451a5d2d40440f": "Withdrawn by {by}.",
   "3ee30a50b70fffab": "Withdrawn by {by}: {reason}",
   "201490988858b511": "withdrawn by {by}",
-  "46d614fa7b4bf1e5": "Workflow runs"
+  "46d614fa7b4bf1e5": "Workflow runs",
+  "345c259eebde683f": "Let agents see a Mac's screen and point at things on it. Agents in full-access threads can also click and type. macOS asks for Screen Recording and Accessibility access the first time. Applies to new agent sessions.",
+  "a5b30c2e3306f056": "{count, plural, one {Used the computer {count} time} other {Used the computer {count} times}}",
+  "b213e0c4d1845b79": "{count, plural, one {Tried to use the computer {count} time} other {Tried to use the computer {count} times}}"
 }
