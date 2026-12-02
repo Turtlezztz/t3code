@@ -1,4 +1,4 @@
-// JXA run by /usr/bin/osascript. Each script takes one JSON argument and prints one result.
+// JXA run by /usr/bin/osascript.
 // Selection and coordinate math stay in TypeScript; these only talk to macOS.
 // NSColor.CGColor and NSBezierPath.CGPath are not bridged to JXA, and assigning them kills the
 // process, so the pointer builds its colors and path with CoreGraphics functions.
@@ -68,72 +68,87 @@ function run(argv) {
   return JSON.stringify({ screenRecording: true, displays, apps, windows });
 }`;
 
-/** Posts a list of input steps in global display points. Prints "permission" without Accessibility access. */
-export const MAC_INPUT_SCRIPT = `
-ObjC.import("CoreGraphics");
-ObjC.import("Foundation");
-ObjC.bindFunction("CGPreflightPostEventAccess", ["bool", []]);
-ObjC.bindFunction("CGRequestPostEventAccess", ["bool", []]);
-ObjC.bindFunction("CGEventKeyboardSetUnicodeString", ["void", ["void *", "unsigned long", "void *"]]);
-const MOUSE = { left: { down: 1, up: 2, drag: 6 }, right: { down: 3, up: 4, drag: 7 } };
-function run(argv) {
-  if (!$.CGPreflightPostEventAccess()) {
-    $.CGRequestPostEventAccess();
-    return "permission";
-  }
-  for (const step of JSON.parse(argv[0])) {
-    if (step.type === "wait") {
-      delay(step.seconds);
-    } else if (step.type === "mouse") {
-      const type = step.event === "move" ? 5 : MOUSE[step.button][step.event];
-      const event = $.CGEventCreateMouseEvent(
-        null,
-        type,
-        $.CGPointMake(step.x, step.y),
-        step.button === "right" ? 1 : 0,
-      );
-      if (step.clickState) $.CGEventSetIntegerValueField(event, $.kCGMouseEventClickState, step.clickState);
-      $.CGEventPost($.kCGHIDEventTap, event);
-    } else if (step.type === "key") {
-      const event = $.CGEventCreateKeyboardEvent(null, step.keyCode, step.down);
-      $.CGEventSetFlags(event, step.flags);
-      $.CGEventPost($.kCGHIDEventTap, event);
-    } else if (step.type === "text") {
-      const text = $.NSString.alloc.initWithString(step.text);
-      const bytes = text.dataUsingEncoding($.NSUTF16LittleEndianStringEncoding).bytes;
-      for (const down of [true, false]) {
-        const event = $.CGEventCreateKeyboardEvent(null, 0, down);
-        $.CGEventKeyboardSetUnicodeString(event, text.length, bytes);
-        $.CGEventPost($.kCGHIDEventTap, event);
-      }
-    }
-  }
-  return "ok";
-}`;
-
 /**
- * Shows a click-through cursor with an optional label, its tip at (x, y) in global display points,
- * gliding from (fromX, fromY) when given, then fades out after \`seconds\`.
+ * Lives as long as the server. Takes one JSON command per stdin line, `{ steps, label?, hold }`,
+ * plays it and prints "ok" or "permission". Mouse steps carry a click-through pointer that
+ * screenshots leave out, and a press shows a ripple; the pointer fades `hold` seconds later.
  */
 export const MAC_POINTER_SCRIPT = `
 ObjC.import("AppKit");
+ObjC.import("CoreGraphics");
 ObjC.import("QuartzCore");
-function run(argv) {
-  const input = JSON.parse(argv[0]);
+ObjC.bindFunction("CGPreflightPostEventAccess", ["bool", []]);
+ObjC.bindFunction("CGRequestPostEventAccess", ["bool", []]);
+ObjC.bindFunction("CGEventKeyboardSetUnicodeString", ["void", ["void *", "unsigned long", "void *"]]);
+ObjC.bindFunction("getppid", ["int", []]);
+const MOUSE = { left: { down: 1, up: 2, drag: 6 }, right: { down: 3, up: 4, drag: 7 } };
+const lines = [];
+let buffer = "";
+let closed = false;
+ObjC.registerSubclass({
+  name: "T3PointerInput",
+  methods: {
+    "read:": {
+      types: ["void", ["id"]],
+      implementation: function (note) {
+        const data = note.userInfo.objectForKey($.NSFileHandleNotificationDataItem);
+        if (Number(data.length) === 0) {
+          closed = true;
+          return;
+        }
+        buffer += $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
+        let end;
+        while ((end = buffer.indexOf("\\n")) >= 0) {
+          lines.push(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+        }
+        note.object.readInBackgroundAndNotify;
+      },
+    },
+  },
+});
+
+// The target sits INSET points in from the window's top-left so the ripple has room; the tip
+// stops GAP points short of it so the pointer does not cover what it points at.
+const WIDTH = 420;
+const HEIGHT = 120;
+const INSET = 34;
+const GAP = 8;
+const ACCENT = $.CGColorCreateGenericRGB(1, 0.42, 0.1, 1);
+let primaryHeight = 0;
+let win;
+let view;
+let cursor;
+let pill;
+let current;
+let visible = false;
+let hideAt = 0;
+
+const now = () => Date.now() / 1000;
+const pump = (seconds) =>
+  $.NSRunLoop.currentRunLoop.runModeBeforeDate(
+    $.NSDefaultRunLoopMode,
+    $.NSDate.dateWithTimeIntervalSinceNow(seconds),
+  );
+const wait = (seconds) => {
+  const until = now() + seconds;
+  while (now() < until) pump(Math.min(0.02, until - now()));
+};
+const mouseLocation = () => {
+  const location = $.CGEventGetLocation($.CGEventCreate(null));
+  return { x: location.x, y: location.y };
+};
+const place = (point) => {
+  current = point;
+  win.setFrameOrigin($.NSMakePoint(point.x - INSET, primaryHeight - point.y - (HEIGHT - INSET)));
+};
+
+function setUp() {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
-  const primaryHeight = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
-  const width = 380;
-  const height = 80;
-  // The glow needs room inside the window, and the tip stops short of the target so the
-  // pointer does not cover what it points at.
-  const margin = 14;
-  const gap = 8;
-  const frameAt = (x, y) =>
-    $.NSMakeRect(x + gap - margin, primaryHeight - (y + gap - margin) - height, width, height);
-  const start = input.fromX === undefined ? frameAt(input.x, input.y) : frameAt(input.fromX, input.fromY);
-  const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
-    start,
+  primaryHeight = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
+  win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, WIDTH, HEIGHT),
     $.NSWindowStyleMaskBorderless,
     $.NSBackingStoreBuffered,
     false,
@@ -145,21 +160,24 @@ function run(argv) {
   win.sharingType = 0;
   win.level = 1000;
   win.collectionBehavior = 1 | 16 | 256;
-  const view = win.contentView;
+  win.alphaValue = 0;
+  view = win.contentView;
   view.wantsLayer = true;
-  const accent = $.CGColorCreateGenericRGB(1, 0.42, 0.1, 1);
+  // A triangle leaning up and to the left. The layer's anchor is the tip, so a press shrinks
+  // it toward the target.
   const path = $.CGPathCreateMutable();
-  // A triangle leaning up and to the left, its tip just below and right of the target.
-  const tipY = height - margin;
-  $.CGPathMoveToPoint(path, null, margin, tipY);
-  $.CGPathAddLineToPoint(path, null, margin + 5, tipY - 21);
-  $.CGPathAddLineToPoint(path, null, margin + 21, tipY - 6);
+  $.CGPathMoveToPoint(path, null, 4, 26);
+  $.CGPathAddLineToPoint(path, null, 9, 5);
+  $.CGPathAddLineToPoint(path, null, 25, 20);
   $.CGPathCloseSubpath(path);
-  const cursor = $.CAShapeLayer.layer;
+  cursor = $.CAShapeLayer.layer;
+  cursor.bounds = $.CGRectMake(0, 0, 30, 30);
+  cursor.anchorPoint = $.CGPointMake(4 / 30, 26 / 30);
+  cursor.position = $.CGPointMake(INSET + GAP, HEIGHT - INSET - GAP);
   cursor.path = path;
-  cursor.fillColor = accent;
+  cursor.fillColor = ACCENT;
   // A stroke in the fill color rounds the corners without drawing a border.
-  cursor.strokeColor = accent;
+  cursor.strokeColor = ACCENT;
   cursor.lineWidth = 3;
   cursor.lineJoin = "round";
   cursor.shadowColor = $.CGColorCreateGenericRGB(1, 0.12, 0.08, 1);
@@ -167,45 +185,197 @@ function run(argv) {
   cursor.shadowRadius = 6;
   cursor.shadowOffset = $.CGSizeMake(0, 0);
   view.layer.addSublayer(cursor);
-  if (input.label) {
-    const label = $.NSTextField.labelWithString(input.label);
-    label.font = $.NSFont.systemFontOfSizeWeight(13, $.NSFontWeightSemibold);
-    label.textColor = $.NSColor.labelColor;
-    label.lineBreakMode = $.NSLineBreakByTruncatingTail;
-    label.sizeToFit;
-    const textSize = label.frame.size;
-    const pillWidth = Math.min(textSize.width + 24, width - 24);
-    const pillHeight = textSize.height + 10;
-    const pillFrame = $.NSMakeRect(margin + 20, tipY - 24 - pillHeight, pillWidth, pillHeight);
-    // Liquid Glass on macOS 26 and later; a blurred material before it.
-    const glass = $.NSClassFromString("NSGlassEffectView").isNil()
-      ? undefined
-      : $.NSGlassEffectView.alloc.initWithFrame(pillFrame);
-    const pill = glass ?? $.NSVisualEffectView.alloc.initWithFrame(pillFrame);
-    if (glass) {
-      glass.cornerRadius = pillHeight / 2;
-      glass.tintColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(1, 0.42, 0.1, 0.25);
-    } else {
-      pill.material = $.NSVisualEffectMaterialHUDWindow;
-      pill.state = $.NSVisualEffectStateActive;
-      pill.wantsLayer = true;
-      pill.layer.cornerRadius = pillHeight / 2;
-      pill.layer.masksToBounds = true;
-    }
-    const content = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, pillWidth, pillHeight));
-    label.frame = $.NSMakeRect(12, 5, pillWidth - 24, textSize.height);
-    content.addSubview(label);
-    if (glass) glass.contentView = content;
-    else pill.addSubview(content);
-    view.addSubview(pill);
+}
+
+function setLabel(text) {
+  if (pill) {
+    pill.removeFromSuperview;
+    pill = undefined;
   }
-  win.alphaValue = 0;
+  if (!text) return;
+  const label = $.NSTextField.labelWithString(text);
+  label.font = $.NSFont.systemFontOfSizeWeight(13, $.NSFontWeightSemibold);
+  label.textColor = $.NSColor.labelColor;
+  label.lineBreakMode = $.NSLineBreakByTruncatingTail;
+  label.sizeToFit;
+  const size = label.frame.size;
+  const left = INSET + GAP + 20;
+  const width = Math.min(size.width + 24, WIDTH - left - 8);
+  const height = size.height + 10;
+  const frame = $.NSMakeRect(left, HEIGHT - INSET - GAP - 24 - height, width, height);
+  // Liquid Glass on macOS 26 and later; a blurred material before it.
+  const glass = $.NSClassFromString("NSGlassEffectView").isNil()
+    ? undefined
+    : $.NSGlassEffectView.alloc.initWithFrame(frame);
+  pill = glass ?? $.NSVisualEffectView.alloc.initWithFrame(frame);
+  if (glass) {
+    glass.cornerRadius = height / 2;
+    glass.tintColor = $.NSColor.colorWithSRGBRedGreenBlueAlpha(1, 0.42, 0.1, 0.25);
+  } else {
+    pill.material = $.NSVisualEffectMaterialHUDWindow;
+    pill.state = $.NSVisualEffectStateActive;
+    pill.wantsLayer = true;
+    pill.layer.cornerRadius = height / 2;
+    pill.layer.masksToBounds = true;
+  }
+  const content = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, height));
+  label.frame = $.NSMakeRect(12, 5, width - 24, size.height);
+  content.addSubview(label);
+  if (glass) glass.contentView = content;
+  else pill.addSubview(content);
+  view.addSubview(pill);
+}
+
+function show(at) {
+  if (visible) return;
+  place(at);
+  visible = true;
   win.orderFrontRegardless;
   $.NSAnimationContext.currentContext.duration = 0.15;
   win.animator.alphaValue = 1;
-  if (input.fromX !== undefined) win.setFrameDisplayAnimate(frameAt(input.x, input.y), true, true);
-  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(input.seconds));
-  win.animator.alphaValue = 0;
-  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.3));
+}
+
+// Eases the pointer, and with moveMouse the real mouse, to a point over a time that grows with
+// the distance, frame by frame so both stay together.
+function glide(to, moveMouse) {
+  const from = visible ? current : mouseLocation();
+  show(from);
+  const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  if (distance < 1) {
+    place(to);
+  } else {
+    const duration = Math.min(0.75, 0.22 + distance / 2200);
+    const start = now();
+    for (;;) {
+      const t = Math.min(1, (now() - start) / duration);
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const point = { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased };
+      place(point);
+      if (moveMouse) {
+        const event = $.CGEventCreateMouseEvent(null, 5, $.CGPointMake(point.x, point.y), 0);
+        $.CGEventPost($.kCGHIDEventTap, event);
+      }
+      if (t >= 1) break;
+      pump(1 / 120);
+    }
+  }
+}
+
+// A ring that spreads from the target and fades, and a quick squeeze of the pointer.
+function ripple(button) {
+  const ring = $.CAShapeLayer.layer;
+  const radius = 20;
+  ring.bounds = $.CGRectMake(0, 0, radius * 2, radius * 2);
+  ring.position = $.CGPointMake(INSET, HEIGHT - INSET);
+  ring.path = $.CGPathCreateWithEllipseInRect($.CGRectMake(0, 0, radius * 2, radius * 2), null);
+  ring.fillColor = $.CGColorCreateGenericRGB(1, 0.42, 0.1, button === "right" ? 0 : 0.25);
+  ring.strokeColor = ACCENT;
+  ring.lineWidth = 2.5;
+  ring.opacity = 0;
+  view.layer.insertSublayerBelow(ring, cursor);
+  const grow = $.CABasicAnimation.animationWithKeyPath("transform.scale");
+  grow.fromValue = $.NSNumber.numberWithDouble(0.2);
+  grow.toValue = $.NSNumber.numberWithDouble(1);
+  const fade = $.CABasicAnimation.animationWithKeyPath("opacity");
+  fade.fromValue = $.NSNumber.numberWithDouble(1);
+  fade.toValue = $.NSNumber.numberWithDouble(0);
+  const group = $.CAAnimationGroup.animation;
+  group.animations = $([grow, fade]);
+  group.duration = 0.45;
+  group.timingFunction = $.CAMediaTimingFunction.functionWithName($.kCAMediaTimingFunctionEaseOut);
+  ring.addAnimationForKey(group, "ripple");
+  const squeeze = $.CABasicAnimation.animationWithKeyPath("transform.scale");
+  squeeze.toValue = $.NSNumber.numberWithDouble(0.75);
+  squeeze.duration = 0.08;
+  squeeze.autoreverses = true;
+  cursor.addAnimationForKey(squeeze, "press");
+  rings.push({ ring, removeAt: now() + 0.5 });
+}
+const rings = [];
+
+function post(step) {
+  if (step.type === "mouse") {
+    const at = { x: step.x, y: step.y };
+    if (step.event === "move") return glide(at, true);
+    show(at);
+    place(at);
+    const event = $.CGEventCreateMouseEvent(
+      null,
+      MOUSE[step.button][step.event],
+      $.CGPointMake(step.x, step.y),
+      step.button === "right" ? 1 : 0,
+    );
+    if (step.clickState) $.CGEventSetIntegerValueField(event, $.kCGMouseEventClickState, step.clickState);
+    $.CGEventPost($.kCGHIDEventTap, event);
+    if (step.event === "down") ripple(step.button);
+  } else if (step.type === "key") {
+    const event = $.CGEventCreateKeyboardEvent(null, step.keyCode, step.down);
+    $.CGEventSetFlags(event, step.flags);
+    $.CGEventPost($.kCGHIDEventTap, event);
+  } else if (step.type === "text") {
+    const text = $.NSString.alloc.initWithString(step.text);
+    const bytes = text.dataUsingEncoding($.NSUTF16LittleEndianStringEncoding).bytes;
+    for (const down of [true, false]) {
+      const event = $.CGEventCreateKeyboardEvent(null, 0, down);
+      $.CGEventKeyboardSetUnicodeString(event, text.length, bytes);
+      $.CGEventPost($.kCGHIDEventTap, event);
+    }
+  }
+}
+
+function perform(command) {
+  const posts = command.steps.some((step) => step.type !== "wait" && step.type !== "pointer");
+  if (posts && !$.CGPreflightPostEventAccess()) {
+    $.CGRequestPostEventAccess();
+    return "permission";
+  }
+  setLabel(command.label);
+  for (const step of command.steps) {
+    if (step.type === "wait") wait(step.seconds);
+    else if (step.type === "pointer") {
+      if (step.x === undefined) show(visible ? current : mouseLocation());
+      else glide({ x: step.x, y: step.y }, false);
+    } else post(step);
+  }
+  hideAt = now() + command.hold;
   return "ok";
+}
+
+function reply(text) {
+  $.NSFileHandle.fileHandleWithStandardOutput.writeData(
+    $.NSString.alloc.initWithString(text + "\\n").dataUsingEncoding($.NSUTF8StringEncoding),
+  );
+}
+
+function run() {
+  setUp();
+  const stdin = $.NSFileHandle.fileHandleWithStandardInput;
+  const reader = $.T3PointerInput.alloc.init;
+  $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(
+    reader,
+    "read:",
+    $.NSFileHandleReadCompletionNotification,
+    stdin,
+  );
+  stdin.readInBackgroundAndNotify;
+  // Stops when the server closes stdin or exits without closing it.
+  while (!closed && $.getppid() !== 1) {
+    while (lines.length > 0) {
+      let result;
+      try {
+        result = perform(JSON.parse(lines.shift()));
+      } catch (error) {
+        result = "error " + String(error).replace(/\\s+/g, " ");
+      }
+      reply(result);
+    }
+    while (rings.length > 0 && rings[0].removeAt <= now()) rings.shift().ring.removeFromSuperlayer;
+    if (visible && now() >= hideAt) {
+      visible = false;
+      $.NSAnimationContext.currentContext.duration = 0.3;
+      win.animator.alphaValue = 0;
+    }
+    pump(visible || rings.length > 0 ? 0.05 : 0.5);
+  }
+  return "";
 }`;
