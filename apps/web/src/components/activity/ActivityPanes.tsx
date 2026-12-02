@@ -61,7 +61,7 @@ function Pane({
       <button
         type="button"
         className="flex h-7 w-full cursor-pointer items-center justify-between gap-2 px-3 text-start text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        aria-label={gt("{title}: open the Activity tab", { title })}
+        aria-label={gt`${{ title }}: open the Activity tab`}
         onClick={onOpen}
       >
         <span className="font-medium select-none">{title}</span>
@@ -94,7 +94,7 @@ function PlanPane({ plan, onOpen }: { readonly plan: TaskListPlan; readonly onOp
     plan.steps.find((step) => step.status === "pending");
   return (
     <Pane
-      title={gt("Plan", { $context: "the agent's task list" })}
+      title={gt({ context: "the agent's task list" })`Plan`}
       summary={`${done}/${plan.steps.length}`}
       onOpen={onOpen}
     >
@@ -105,7 +105,7 @@ function PlanPane({ plan, onOpen }: { readonly plan: TaskListPlan; readonly onOp
         ) : (
           <CheckIcon aria-hidden className="mt-0.5 size-3 shrink-0 text-success" />
         )}
-        <span className="line-clamp-2 min-w-0">{current?.text ?? gt("All done")}</span>
+        <span className="line-clamp-2 min-w-0">{current?.text ?? gt`All done`}</span>
       </p>
     </Pane>
   );
@@ -166,8 +166,8 @@ function CommandsPane({
   const shown = commands.slice(-MAX_ROWS).toReversed();
   return (
     <Pane
-      title={gt("Commands", { $context: "shell commands the agent ran" })}
-      summary={running > 0 ? gt("{count} running", { count: running }) : String(commands.length)}
+      title={gt({ context: "shell commands the agent ran" })`Commands`}
+      summary={running > 0 ? gt`${{ count: running }} running` : String(commands.length)}
       onOpen={onOpen}
     >
       <ul>
@@ -263,14 +263,14 @@ function UsagePane({
       : null;
   return (
     <Pane
-      title={gt("Usage", { $context: "token and rate limit usage" })}
-      summary={used === null ? null : gt("{used}% context", { used })}
+      title={gt({ context: "token and rate limit usage" })`Usage`}
+      summary={used === null ? null : gt`${{ used }}% context`}
       onOpen={onOpen}
     >
       <div className="grid grid-cols-[auto_minmax(2.5rem,1fr)_auto] gap-x-2.5">
         {contextWindow === null ? null : (
           <UsageLine
-            label={gt("Context", { $context: "context window row label" })}
+            label={gt({ context: "context window row label" })`Context`}
             percent={used}
             tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
             value={
@@ -286,7 +286,7 @@ function UsagePane({
             label={window.label}
             percent={window.left}
             tone={limitTone(window.left)}
-            value={gt("{left}% left", { left: window.left })}
+            value={gt`${{ left: window.left }}% left`}
           />
         ))}
       </div>
@@ -332,10 +332,8 @@ function AgentsPane({
   const shown = agents.slice(0, MAX_ROWS);
   return (
     <Pane
-      title={gt("Agents", { $context: "the thread's agent and its subagents" })}
-      summary={
-        active > 0 ? gt("{count} of {total} working", { count: active, total }) : String(total)
-      }
+      title={gt({ context: "the thread's agent and its subagents" })`Agents`}
+      summary={active > 0 ? gt`${{ count: active }} of ${{ total }} working` : String(total)}
       onOpen={onOpen}
     >
       <ul>
@@ -365,7 +363,7 @@ function AgentsPane({
                 <button
                   type="button"
                   className="flex h-5 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  aria-label={gt("Open {title}", { title })}
+                  aria-label={gt`Open ${{ title }}`}
                   {...trigger((intent) => openSubagent(ThreadId.make(childThreadId), intent))}
                 >
                   {row}
@@ -377,7 +375,7 @@ function AgentsPane({
       </ul>
       {agents.length > shown.length ? (
         <p className="mt-0.5 text-2xs text-muted-foreground">
-          {gt("+{count} more", { count: agents.length - shown.length })}
+          {gt`+${{ count: agents.length - shown.length }} more`}
         </p>
       ) : null}
     </Pane>

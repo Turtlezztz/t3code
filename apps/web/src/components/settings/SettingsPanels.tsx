@@ -537,7 +537,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`In-app notifications`]
       : []),
     ...(settings.statusOverlayEnabled !== DEFAULT_UNIFIED_SETTINGS.statusOverlayEnabled
-      ? [gt("Status overlay")]
+      ? [gt`Status overlay`]
       : []),
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? [gt`Project Grouping`]
@@ -889,7 +889,7 @@ export function GeneralSettingsPanel() {
               <Switch
                 checked={settings.statusOverlayEnabled}
                 onCheckedChange={(checked) => updateSettings({ statusOverlayEnabled: checked })}
-                aria-label={gt("Status overlay")}
+                aria-label={gt`Status overlay`}
               />
             }
           />

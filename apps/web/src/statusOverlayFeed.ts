@@ -59,7 +59,11 @@ function toOverlayStatus(status: SidebarThreadStatus): StatusOverlayThreadStatus
     case "limited":
       return status;
     case "preparing":
+    case "connecting":
+    case "reconnecting":
       return "working";
+    case "offline":
+      return "waiting";
     case "request":
       return "waiting";
     case "ready":
@@ -102,7 +106,7 @@ export function describeOverlayRequest(
   if (kind === "approval" && approval !== undefined) {
     const text =
       approval.reason ??
-      (approval.appName ? m(msg("{app} wants access"), { app: approval.appName }) : null) ??
+      (approval.appName ? m(msg`${{ app: approval.appName }} wants access`) : null) ??
       m(APPROVAL_TEXT[approval.requestKind] ?? APPROVAL_TEXT.permission);
     return {
       kind,
@@ -122,7 +126,7 @@ export function describeOverlayRequest(
     const options = question.options.map((option) => option.label).join(" · ");
     const more =
       input.questions.length > 1
-        ? m(msg("+{count} more questions"), { count: input.questions.length - 1 })
+        ? m(msg`+${{ count: input.questions.length - 1 }} more questions`)
         : "";
     return {
       kind,

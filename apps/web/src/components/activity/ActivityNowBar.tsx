@@ -1,24 +1,24 @@
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
-import { msg, useMessages } from "gt-react";
+import { msg, type Msg, useMessages } from "gt-react";
 
 import { tickTextContent } from "~/lib/tickTextContent";
 import { Badge, type BadgeTone } from "../affect/badge";
 import type { ActivityNow, ActivityNowKind } from "./activity.logic";
 
 const NOW_LABEL = {
-  idle: msg("Idle", { $context: "agent status: not working" }),
-  working: msg("Working", { $context: "agent status" }),
-  command: msg("Running a command", { $context: "agent status" }),
-  editing: msg("Editing", { $context: "agent status" }),
-  searching: msg("Searching files", { $context: "agent status" }),
-  web: msg("Searching the web", { $context: "agent status" }),
-  thinking: msg("Thinking", { $context: "agent status" }),
-  writing: msg("Writing a reply", { $context: "agent status" }),
-  tool: msg("Using a tool", { $context: "agent status" }),
-  subagent: msg("Waiting on a subagent", { $context: "agent status" }),
-  approval: msg("Needs your approval", { $context: "agent status" }),
-  question: msg("Asked you a question", { $context: "agent status" }),
-} satisfies Record<ActivityNowKind, string>;
+  idle: msg({ context: "agent status: not working" })`Idle`,
+  working: msg({ context: "agent status" })`Working`,
+  command: msg({ context: "agent status" })`Running a command`,
+  editing: msg({ context: "agent status" })`Editing`,
+  searching: msg({ context: "agent status" })`Searching files`,
+  web: msg({ context: "agent status" })`Searching the web`,
+  thinking: msg({ context: "agent status" })`Thinking`,
+  writing: msg({ context: "agent status" })`Writing a reply`,
+  tool: msg({ context: "agent status" })`Using a tool`,
+  subagent: msg({ context: "agent status" })`Waiting on a subagent`,
+  approval: msg({ context: "agent status" })`Needs your approval`,
+  question: msg({ context: "agent status" })`Asked you a question`,
+} satisfies Record<ActivityNowKind, string | Msg>;
 
 function toneOf(kind: ActivityNowKind): BadgeTone {
   if (kind === "idle") return "neutral";

@@ -7,7 +7,7 @@ import type {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import { isOrchestrationV2WorkActive, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, part, plural, type Msg, useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -21,15 +21,15 @@ import { countCrew, type ActivityNow, type CrewNode } from "./activity.logic";
 import { ActivityEmpty, ActivitySection } from "./ActivitySection";
 
 const STATUS_LABEL = {
-  pending: msg("Queued", { $context: "agent status: waiting for its turn" }),
-  running: msg("Running", { $context: "agent status" }),
-  waiting: msg("Waiting", { $context: "agent status" }),
-  idle: msg("Idle", { $context: "agent status: not working" }),
-  completed: msg("Done", { $context: "agent status" }),
-  failed: msg("Failed", { $context: "agent status" }),
-  cancelled: msg("Cancelled", { $context: "agent status" }),
-  interrupted: msg("Stopped", { $context: "agent status" }),
-} satisfies Record<RuntimeSubagentStatus, string>;
+  pending: msg({ context: "agent status: waiting for its turn" })`Queued`,
+  running: msg({ context: "agent status" })`Running`,
+  waiting: msg({ context: "agent status" })`Waiting`,
+  idle: msg({ context: "agent status: not working" })`Idle`,
+  completed: msg({ context: "agent status" })`Done`,
+  failed: msg({ context: "agent status" })`Failed`,
+  cancelled: msg({ context: "agent status" })`Cancelled`,
+  interrupted: msg({ context: "agent status" })`Stopped`,
+} satisfies Record<RuntimeSubagentStatus, string | Msg>;
 
 const STATUS_TONE: Record<RuntimeSubagentStatus, BadgeTone> = {
   pending: "neutral",
@@ -114,7 +114,7 @@ function CrewAgentCard({
         <AgentElapsed key="elapsed" agent={agent} />,
         agent.usage === null
           ? null
-          : gt("{tokens} tokens", { tokens: formatContextWindowTokens(agent.usage.totalTokens) }),
+          : gt`${{ tokens: formatContextWindowTokens(agent.usage.totalTokens) }} tokens`,
       ]}
       detail={agent.status === "failed" ? agent.error : live ? agent.progress : null}
     />
@@ -128,7 +128,7 @@ function CrewAgentCard({
         CARD_CLASS,
         "cursor-pointer outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
       )}
-      aria-label={gt("Open {title}", { title })}
+      aria-label={gt`Open ${{ title }}`}
       {...trigger((intent) => onOpen(ThreadId.make(childThreadId), intent))}
     >
       {body}
@@ -196,35 +196,33 @@ export function ActivityCrew({
   const waitsOnUser = now.kind === "approval" || now.kind === "question";
   return (
     <ActivitySection
-      title={gt("Agents", { $context: "the thread's agent and its subagents" })}
+      title={gt({ context: "the thread's agent and its subagents" })`Agents`}
       aside={
         total === 0 ? null : active > 0 ? (
           <Badge tone="info" dot live>
-            {gt("{count} of {total} working", { count: active, total })}
+            {gt`${{ count: active }} of ${{ total }} working`}
           </Badge>
         ) : (
           <Badge>
-            {gt("{count, plural, one {{count} subagent} other {{count} subagents}}", {
-              count: total,
-            })}
+            {gt`${plural({ count: total }, { one: part`${{ count: total }} subagent`, other: part`${{ count: total }} subagents` })}`}
           </Badge>
         )
       }
     >
       <div className={CARD_CLASS}>
         <CrewCardBody
-          caption={gt("This thread", { $context: "the agent that owns this thread" })}
+          caption={gt({ context: "the agent that owns this thread" })`This thread`}
           title={leadTitle}
           badge={
             now.kind === "idle" ? (
-              <Badge dot>{gt("Idle", { $context: "agent status: not working" })}</Badge>
+              <Badge dot>{gt({ context: "agent status: not working" })`Idle`}</Badge>
             ) : waitsOnUser ? (
               <Badge tone="warning" dot>
-                {gt("Needs you", { $context: "agent status: waiting for the user" })}
+                {gt({ context: "agent status: waiting for the user" })`Needs you`}
               </Badge>
             ) : (
               <Badge tone="info" dot live>
-                {gt("Working", { $context: "agent status" })}
+                {gt({ context: "agent status" })`Working`}
               </Badge>
             )
           }
@@ -235,9 +233,7 @@ export function ActivityCrew({
       {crew.length === 0 ? (
         <div className="mt-3">
           <ActivityEmpty>
-            {gt(
-              "No subagents yet. Agents this thread starts show under it here, with what each one is doing.",
-            )}
+            {gt`No subagents yet. Agents this thread starts show under it here, with what each one is doing.`}
           </ActivityEmpty>
         </div>
       ) : (

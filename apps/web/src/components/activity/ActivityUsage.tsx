@@ -1,4 +1,4 @@
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import type { EnvironmentId, ServerProviderUsageWindow } from "@t3tools/contracts";
 import {
   type LimitPoolWindow,
   paceOf,
@@ -117,15 +117,13 @@ function WindowMeter({
   return (
     <UsageMeter
       label={accountLabel ? `${window.label} · ${accountLabel}` : window.label}
-      value={gt("{left}% left", { left })}
+      value={gt`${{ left }}% left`}
       percent={left}
       tone={limitTone(left)}
       tick={paceRemainingPercent(window, now)}
       details={[
         pace ? m(PACE_LABEL[pace]) : null,
-        resetsAt > now
-          ? gt("Resets in {duration}", { duration: formatDuration(resetsAt - now, m) })
-          : null,
+        resetsAt > now ? gt`Resets in ${{ duration: formatDuration(resetsAt - now, m) }}` : null,
       ].filter((detail) => detail !== null)}
     />
   );
@@ -140,27 +138,30 @@ function PoolMeter({ window, now }: { readonly window: LimitPoolWindow; readonly
   return (
     <UsageMeter
       label={window.label}
-      value={gt("{left}% left", { left })}
+      value={gt`${{ left }}% left`}
       percent={left}
       tone={limitTone(left)}
       details={[
-        accounts > 1 ? gt("Across {accounts} accounts", { accounts }) : null,
+        accounts > 1 ? gt`Across ${{ accounts }} accounts` : null,
         window.pace ? m(PACE_LABEL[window.pace]) : null,
         next === null
           ? null
           : accounts > 1
-            ? gt("+{percent}% in {duration}", {
-                percent: next.restoresPercent,
-                duration: formatDuration(next.at - now, m),
-              })
-            : gt("Resets in {duration}", { duration: formatDuration(next.at - now, m) }),
+            ? gt`+${{ percent: next.restoresPercent }}% in ${{ duration: formatDuration(next.at - now, m) }}`
+            : gt`Resets in ${{ duration: formatDuration(next.at - now, m) }}`,
       ].filter((detail) => detail !== null)}
     />
   );
 }
 
 /** The thread's context window and its provider's limits, as meters. */
-export function ActivityUsage({ usage }: { readonly usage: ThreadDetailsUsageInput }) {
+export function ActivityUsage({
+  usage,
+  environmentId,
+}: {
+  readonly usage: ThreadDetailsUsageInput;
+  readonly environmentId: EnvironmentId;
+}) {
   const gt = useGT();
   const m = useMessages();
   const nowMinute = useNowMinute();
@@ -191,29 +192,25 @@ export function ActivityUsage({ usage }: { readonly usage: ThreadDetailsUsageInp
 
   return (
     <ActivitySection
-      title={gt("Usage", { $context: "token and rate limit usage" })}
+      title={gt({ context: "token and rate limit usage" })`Usage`}
       aside={
         <Button render={<Link to="/usage" />} size="micro" variant="ghost-muted">
-          {gt("All usage")}
+          {gt`All usage`}
         </Button>
       }
     >
       {contextWindow === null && !hasLimits ? (
         <ActivityEmpty>
-          {gt(
-            "Nothing to show yet. The context window fills in after the first reply, and limits show when this agent reports them.",
-          )}
+          {gt`Nothing to show yet. The context window fills in after the first reply, and limits show when this agent reports them.`}
         </ActivityEmpty>
       ) : (
         <div className="flex flex-col gap-4">
           {contextWindow === null ? null : (
             <UsageMeter
-              label={gt("Context window")}
+              label={gt`Context window`}
               value={
                 maxTokens === null
-                  ? gt("{tokens} tokens", {
-                      tokens: formatContextWindowTokens(contextWindow.usedTokens),
-                    })
+                  ? gt`${{ tokens: formatContextWindowTokens(contextWindow.usedTokens) }} tokens`
                   : `${formatContextWindowTokens(contextWindow.usedTokens)} / ${formatContextWindowTokens(maxTokens)}`
               }
               percent={used}
@@ -224,7 +221,7 @@ export function ActivityUsage({ usage }: { readonly usage: ThreadDetailsUsageInp
                   : null
               }
               details={[
-                used === null ? null : gt("{used}% used", { used }),
+                used === null ? null : gt`${{ used }}% used`,
                 threshold !== null && threshold > 0
                   ? formatContextWindowCompactionMessage(threshold, m)
                   : null,
@@ -249,7 +246,7 @@ export function ActivityUsage({ usage }: { readonly usage: ThreadDetailsUsageInp
           {/* It draws the quotas too, so the meters above leave them to it. */}
           {needsAttention ? (
             <div className="-mx-4.5">
-              <ThreadDetailsUsage {...usage} />
+              <ThreadDetailsUsage {...usage} environmentId={environmentId} />
             </div>
           ) : null}
         </div>

@@ -1,6 +1,6 @@
 import type { EnvironmentId, RunId } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
-import { useGT, useMessages } from "gt-react";
+import { part, plural, useGT, useMessages } from "gt-react";
 import { TerminalIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -49,23 +49,16 @@ function ActivityCommandCard({
   const estimateNote = !isLive(command)
     ? null
     : estimate === null
-      ? gt("No estimate yet: this command has not finished in this project before.")
+      ? gt`No estimate yet: this command has not finished in this project before.`
       : estimate.basis === "exact"
-        ? gt(
-            "Expected about {duration}, from {count, plural, =1 {the last time this command ran} other {the last {count} times this command ran}}.",
-            { duration: formatDuration(estimate.ms, m), count: estimate.samples },
-          )
-        : gt("Expected about {duration}, from {count} earlier runs of {program}.", {
-            duration: formatDuration(estimate.ms, m),
-            count: estimate.samples,
-            program: command.label,
-          });
+        ? gt`Expected about ${{ duration: formatDuration(estimate.ms, m) }}, from ${plural({ count: estimate.samples }, { "=1": "the last time this command ran", other: part`the last ${{ count: estimate.samples }} times this command ran` })}.`
+        : gt`Expected about ${{ duration: formatDuration(estimate.ms, m) }}, from ${{ count: estimate.samples }} earlier runs of ${{ program: command.label }}.`;
   const error =
     command.phase === "stopped"
-      ? gt("Stopped before it finished.")
+      ? gt`Stopped before it finished.`
       : command.exitCode !== null && command.exitCode !== 0
-        ? gt("Exited with code {code}.", { code: command.exitCode })
-        : gt("The command failed.");
+        ? gt`Exited with code ${{ code: command.exitCode }}.`
+        : gt`The command failed.`;
   // A running command has no final output yet, and a long one arrives without it.
   const streams = streamsOutput && (isLive(command) || command.output === null);
   return (
@@ -73,7 +66,7 @@ function ActivityCommandCard({
       name={command.label}
       summary={
         command.phase === "waiting" ? (
-          gt("Waiting to start", { $context: "command that has not started" })
+          gt({ context: "command that has not started" })`Waiting to start`
         ) : line === command.label ? undefined : (
           // The name already shows the program, so the rest of the line is enough beside it.
           <span className="font-mono text-xs">
@@ -89,8 +82,8 @@ function ActivityCommandCard({
       expectedDuration={command.phase === "running" ? estimate?.ms : undefined}
       open={open}
       onOpenChange={setOpen}
-      argsLabel={gt("Command", { $context: "heading above a shell command" })}
-      resultLabel={gt("Output", { $context: "heading above a command's output" })}
+      argsLabel={gt({ context: "heading above a shell command" })`Command`}
+      resultLabel={gt({ context: "heading above a command's output" })`Output`}
       // Closed cards skip their code blocks: each one measures itself with a ResizeObserver.
       args={open ? command.command : undefined}
       result={open && !streams && command.output !== null ? command.output : undefined}
@@ -127,14 +120,12 @@ export function ActivityCommands({
 }) {
   const gt = useGT();
   const streamsOutput = useCommandOutputStreaming(environmentId);
-  const title = gt("Commands", { $context: "shell commands the agent ran" });
+  const title = gt({ context: "shell commands the agent ran" })`Commands`;
   if (commands.length === 0) {
     return (
       <ActivitySection title={title}>
         <ActivityEmpty>
-          {gt(
-            "No commands yet. Shell commands the agent runs show here with their status, how long they took, and how long a running one is expected to take.",
-          )}
+          {gt`No commands yet. Shell commands the agent runs show here with their status, how long they took, and how long a running one is expected to take.`}
         </ActivityEmpty>
       </ActivitySection>
     );
@@ -164,20 +155,18 @@ export function ActivityCommands({
       aside={
         running > 0 ? (
           <Badge tone="info" dot live>
-            {gt("{count} running", { count: running })}
+            {gt`${{ count: running }} running`}
           </Badge>
         ) : (
           <Badge>
-            {gt("{count, plural, one {{count} command} other {{count} commands}}", {
-              count: commands.length,
-            })}
+            {gt`${plural({ count: commands.length }, { one: part`${{ count: commands.length }} command`, other: part`${{ count: commands.length }} commands` })}`}
           </Badge>
         )
       }
     >
       <div className="flex flex-col gap-2">
         {shown.length === 0 ? (
-          <ActivityEmpty>{gt("No commands in this turn yet.")}</ActivityEmpty>
+          <ActivityEmpty>{gt`No commands in this turn yet.`}</ActivityEmpty>
         ) : (
           shown.map(card)
         )}
@@ -185,13 +174,8 @@ export function ActivityCommands({
           <ToolCallGroup
             label={
               older.length > earlier.length
-                ? gt("Earlier: last {shown} of {total} commands", {
-                    shown: earlier.length,
-                    total: older.length,
-                  })
-                : gt("Earlier: {count, plural, one {{count} command} other {{count} commands}}", {
-                    count: earlier.length,
-                  })
+                ? gt`Earlier: last ${{ shown: earlier.length }} of ${{ total: older.length }} commands`
+                : gt`Earlier: ${plural({ count: earlier.length }, { one: part`${{ count: earlier.length }} command`, other: part`${{ count: earlier.length }} commands` })}`
             }
           >
             {earlier.map(card)}

@@ -40,12 +40,12 @@ export function ActivityPanel({ threadRef, usage, model }: ActivityPanelProps) {
         commands={activity.commands}
         latestRunId={activity.latestRunId}
       />
-      <ActivityUsage usage={usage} />
+      <ActivityUsage usage={usage} environmentId={threadRef.environmentId} />
       <ActivityCrew
         threadRef={threadRef}
         crew={activity.crew}
         now={activity.now}
-        leadTitle={activity.title ?? gt("New thread")}
+        leadTitle={activity.title ?? gt`New thread`}
         leadModel={model}
       />
     </div>

@@ -11,11 +11,9 @@ export function ActivityPlan({ plan }: { readonly plan: TaskListPlan | null }) {
   const m = useMessages();
   if (plan === null) {
     return (
-      <ActivitySection title={gt("Plan", { $context: "the agent's task list" })}>
+      <ActivitySection title={gt({ context: "the agent's task list" })`Plan`}>
         <ActivityEmpty>
-          {gt(
-            "No plan yet. When the agent writes a task list, its steps show here as it works through them.",
-          )}
+          {gt`No plan yet. When the agent writes a task list, its steps show here as it works through them.`}
         </ActivityEmpty>
       </ActivitySection>
     );
@@ -24,10 +22,10 @@ export function ActivityPlan({ plan }: { readonly plan: TaskListPlan | null }) {
   return (
     <section className="border-b border-border/65 px-4 py-4">
       <ProgressTracker
-        title={gt("Plan", { $context: "the agent's task list" })}
-        progressLabel={gt("{done} of {total} steps done", { done, total: plan.steps.length })}
-        runningLabel={gt("In progress", { $context: "task step that is in progress" })}
-        doneLabel={gt("Done", { $context: "task step that is finished" })}
+        title={gt({ context: "the agent's task list" })`Plan`}
+        progressLabel={gt`${{ done }} of ${{ total: plan.steps.length }} steps done`}
+        runningLabel={gt({ context: "task step that is in progress" })`In progress`}
+        doneLabel={gt({ context: "task step that is finished" })`Done`}
         steps={plan.steps.map((step) => ({
           id: step.id,
           label: step.text,

@@ -15,11 +15,8 @@ import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
-import ProjectScriptsControl, {
-  type NewProjectScriptInput,
-  type ProjectScriptActionResult,
-} from "../ProjectScriptsControl";
-import { T, useGT } from "gt-react";
+import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
+import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ActivityPanes } from "../activity/ActivityPanes";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
