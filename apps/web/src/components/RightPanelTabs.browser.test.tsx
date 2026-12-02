@@ -525,6 +525,32 @@ describe("add surface launcher", () => {
     }
   });
 
+  it("offers the activity tab from the empty panel only where a thread can report on itself", async () => {
+    const onAddActivity = vi.fn();
+    const tabs = (offered: boolean) => (
+      <RightPanelTabs
+        {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+        open
+        surfaces={[]}
+        activeSurfaceId={null}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onAddActivity={offered ? onAddActivity : undefined}
+      >
+        {null}
+      </RightPanelTabs>
+    );
+    await using screen = await render(tabs(false));
+    await expect.element(screen.getByText("Files", { exact: true })).toBeVisible();
+    expect(screen.getByText("Activity", { exact: true }).query()).toBeNull();
+    await userEvent.keyboard("a");
+    expect(onAddActivity).not.toHaveBeenCalled();
+
+    await screen.rerender(tabs(true));
+    await expect.element(screen.getByText("Activity", { exact: true })).toBeVisible();
+    await userEvent.keyboard("a");
+    expect(onAddActivity).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps menu focus and surface shortcuts working when Mod+T is pressed again while the Add menu is open", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const onAddFiles = vi.fn();

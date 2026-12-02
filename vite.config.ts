@@ -700,6 +700,18 @@ export default defineConfig({
           "t3code/no-mobile-uniwind-theme-escape-hatches": ["error", { allowUniwindTheme: true }],
         },
       },
+      {
+        // Vendored affectUI components keep upstream's shape so they can be re-synced: their own
+        // class names with an injected stylesheet, English strings, and upstream's comments.
+        files: ["apps/web/src/components/affect/*.tsx"],
+        rules: {
+          "shadcn/no-unknown-classes": "off",
+          "t3code/no-low-value-comments": "off",
+          "t3code/no-native-title-tooltip": "off",
+          "t3code/no-untranslated-copy": "off",
+          "react/no-array-index-key": "off",
+        },
+      },
     ],
     options: {
       reportUnusedDisableDirectives: "error",
