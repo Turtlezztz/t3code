@@ -538,6 +538,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
       ? [gt("In-app notifications")]
       : []),
+    ...(settings.statusOverlayEnabled !== DEFAULT_UNIFIED_SETTINGS.statusOverlayEnabled
+      ? [gt("Status overlay")]
+      : []),
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? [gt("Project Grouping")]
       : []),
@@ -719,6 +722,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
+      statusOverlayEnabled: DEFAULT_UNIFIED_SETTINGS.statusOverlayEnabled,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
       persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
       diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
@@ -876,6 +880,24 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+        {isElectron ? (
+          <SettingsRow
+            {...setting("status-overlay")}
+            description={
+              <T>
+                Float a small status pill above other apps. Hover it to see every active chat,
+                answer approvals, and catch usage running low.
+              </T>
+            }
+            control={
+              <Switch
+                checked={settings.statusOverlayEnabled}
+                onCheckedChange={(checked) => updateSettings({ statusOverlayEnabled: checked })}
+                aria-label={gt("Status overlay")}
+              />
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       <SettingsSection id="sidebar" title={gt("Sidebar")}>

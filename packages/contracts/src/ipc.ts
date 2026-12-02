@@ -11,6 +11,7 @@ import type {
   BrowserImportSourceId,
 } from "./browserImport.ts";
 import { AuthAccessTokenResult, AuthSessionState } from "./auth.ts";
+import type { StatusOverlayAction, StatusOverlaySnapshot } from "./statusOverlay.ts";
 import { AdvertisedEndpoint } from "./remoteAccess.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { type ClientSettings, type QuitConfirmationMode, SnapShotShortcut } from "./settings.ts";
@@ -1119,6 +1120,12 @@ export interface DesktopBridge {
   restartAudioService?: () => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
+  /** Absent from desktop builds without the status overlay. */
+  statusOverlay?: {
+    /** `null` hides the overlay. */
+    publish: (snapshot: StatusOverlaySnapshot | null) => Promise<void>;
+    onAction: (listener: (action: StatusOverlayAction) => void) => () => void;
+  };
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
   /**
