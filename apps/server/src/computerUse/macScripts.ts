@@ -69,9 +69,9 @@ function run(argv) {
 }`;
 
 /**
- * Lives as long as the server. Takes one JSON command per stdin line, `{ steps, label?, hold }`,
- * plays it and prints "ok" or "permission". Mouse steps carry a click-through pointer that
- * screenshots leave out, and a press shows a ripple; the pointer fades `hold` seconds later.
+ * Lives as long as the server. Plays one JSON command per stdin line and prints "ok",
+ * "permission", or with `waitForClick` seconds `clicked <x> <y>` (global points) or "timeout".
+ * The click-through pointer is left out of screenshots and fades `hold` seconds after the command.
  */
 export const MAC_POINTER_SCRIPT = `
 ObjC.import("AppKit");
@@ -337,8 +337,29 @@ function perform(command) {
       else glide({ x: step.x, y: step.y }, false);
     } else post(step);
   }
+  if (command.waitForClick) return awaitClick(command);
   hideAt = now() + command.hold;
   return "ok";
+}
+
+// Polls the button state, which needs no permission, unlike an event tap or global monitor.
+function awaitClick(command) {
+  hideAt = Infinity;
+  const until = now() + command.waitForClick;
+  let wasDown = Number($.NSEvent.pressedMouseButtons) !== 0;
+  let press;
+  while (now() < until && !closed) {
+    pump(0.02);
+    const down = Number($.NSEvent.pressedMouseButtons) !== 0;
+    if (down && !wasDown) press = mouseLocation();
+    if (!down && press) {
+      hideAt = now();
+      return "clicked " + press.x + " " + press.y;
+    }
+    wasDown = down;
+  }
+  hideAt = now() + command.hold;
+  return "timeout";
 }
 
 function reply(text) {

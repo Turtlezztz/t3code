@@ -22,6 +22,7 @@ import {
   type ComputerAction,
   type InputStep,
   fitImageSize,
+  fromScreenPoint,
   inputSteps,
   MacInspection,
   parseKeyCombo,
@@ -37,6 +38,8 @@ const SIPS = "/usr/bin/sips";
 const POINTER_SECONDS = 4;
 // How long the pointer stays after computer_act, so the user sees where it acted.
 const ACT_POINTER_SECONDS = 1.5;
+// Under the shortest MCP tool timeout among providers; the agent can point again to keep waiting.
+const WAIT_FOR_CLICK_SECONDS = 50;
 const MAX_REMEMBERED_THREADS = 256;
 
 export class ComputerUseError extends Schema.TaggedError<ComputerUseError>()("ComputerUseError", {
@@ -88,6 +91,8 @@ export interface ComputerPointInput {
   readonly x: number;
   readonly y: number;
   readonly label?: string | undefined;
+  /** Keep pointing until the user clicks, and report where they clicked. */
+  readonly waitForClick?: boolean | undefined;
 }
 
 export class ComputerUse extends Context.Service<
@@ -210,6 +215,7 @@ const make = Effect.fn("ComputerUse.make")(function* () {
     readonly steps: ReadonlyArray<InputStep | PointerStep>;
     readonly label?: string | undefined;
     readonly hold: number;
+    readonly waitForClick?: number;
   }) {
     const line = yield* encodeCommand(command).pipe(
       Effect.mapError((error) => failed(`Could not encode the command: ${error.message}`)),
@@ -221,15 +227,20 @@ const make = Effect.fn("ComputerUse.make")(function* () {
     yield* Queue.offer(outgoing, new TextEncoder().encode(`${line}\n`));
     const reply = yield* Queue.take(replies).pipe(
       Effect.timeoutOrElse({
-        duration: `${15 + Math.ceil(command.steps.length / 50)} seconds`,
+        duration: `${15 + Math.ceil(command.steps.length / 50) + (command.waitForClick ?? 0)} seconds`,
         orElse: () => Effect.fail(failed("The computer use helper did not answer.")),
       }),
       Effect.tapError(() => stopHelper),
+      // A reply left unread would answer the next command, so restart the helper instead.
+      Effect.onInterrupt(() => stopHelper),
     );
     if (reply === "permission") {
       return yield* new ComputerUseError({ reason: "permission", detail: ACCESSIBILITY_DENIED });
     }
-    if (reply !== "ok") return yield* failed(`The computer use helper failed: ${reply}`);
+    if (reply === "ok" || reply === "timeout") return reply;
+    const click = /^clicked (\S+) (\S+)$/.exec(reply);
+    if (click) return { x: Number(click[1]), y: Number(click[2]) };
+    return yield* failed(`The computer use helper failed: ${reply}`);
   }, helperLock.withPermits(1));
 
   const remember = (threadId: ThreadId, geometry: CaptureGeometry) => {
@@ -389,12 +400,23 @@ const make = Effect.fn("ComputerUse.make")(function* () {
     yield* requireMac;
     const geometry = yield* geometryOf(input.threadId);
     const at = yield* screenPoint(geometry, input, "x and y");
-    yield* perform({
+    const reply = yield* perform({
       steps: [{ type: "pointer", x: at.x, y: at.y }],
       label: input.label,
       hold: POINTER_SECONDS,
+      ...(input.waitForClick ? { waitForClick: WAIT_FOR_CLICK_SECONDS } : {}),
     });
-    return `Pointing at ${formatPoint(input.x, input.y)} on ${geometry.label} for ${POINTER_SECONDS} seconds.`;
+    const target = `${formatPoint(input.x, input.y)} on ${geometry.label}`;
+    if (!input.waitForClick) return `Pointing at ${target} for ${POINTER_SECONDS} seconds.`;
+    if (reply === "timeout" || reply === "ok") {
+      return `Pointed at ${target}, but the user did not click within ${WAIT_FOR_CLICK_SECONDS} seconds. Point again to keep waiting, or ask the user in chat.`;
+    }
+    const clicked = fromScreenPoint(geometry, reply);
+    const where =
+      clicked === undefined
+        ? `outside the last screenshot (${geometry.label})`
+        : `at ${formatPoint(clicked.x, clicked.y)}, ${Math.round(Math.hypot(clicked.x - input.x, clicked.y - input.y))} pixels from ${formatPoint(input.x, input.y)}`;
+    return `The user clicked ${where}. If the screen may have changed, take a screenshot before pointing at the next step; otherwise point at it now.`;
   });
 
   return ComputerUse.of({ screenshot, act, point });

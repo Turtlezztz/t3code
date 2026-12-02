@@ -11,7 +11,7 @@ The first time an agent looks at the screen, macOS asks you to allow T3 Code und
 ## What agents can do
 
 - **See**: a screenshot of a display or of one app's front window.
-- **Point**: an orange pointer with a short label appears on your screen for a few seconds, gliding from where it last pointed. It never clicks, so agents in any [permission mode](./permission-modes.md) can use it to show you where to look.
+- **Point**: an orange pointer with a short label appears on your screen for a few seconds, gliding from where it last pointed. It never clicks, so agents in any [permission mode](./permission-modes.md) can use it to show you where to look. To walk you through several steps, an agent can keep pointing until you click, then point at the next step.
 - **Act**: click, double-click, right-click, drag, type text, and press keys or shortcuts. Only threads in **Full access** can act, because clicking and typing can reach every app on your Mac, the terminal included.
 
 You see every action as it happens: the orange pointer glides to each click and drag, and a ring marks each click. Moving the mouse while an agent acts can send its click to the wrong place.

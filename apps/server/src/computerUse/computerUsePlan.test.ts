@@ -8,6 +8,7 @@ import {
   type MacInspection,
   parseKeyCombo,
   pngSize,
+  fromScreenPoint,
   resolveCaptureTarget,
   toScreenPoint,
 } from "./computerUsePlan.ts";
@@ -100,6 +101,17 @@ describe("screenshot geometry", () => {
     expect(toScreenPoint(secondDisplay, { x: 1281, y: 10 })).toBe(
       "x, y (1281, 10) is outside the last screenshot, which is 1280x720 pixels of display 2 (Studio Display).",
     );
+  });
+
+  it("maps a user's click back to screenshot pixels only when it lands inside it", () => {
+    const secondDisplay: CaptureGeometry = {
+      label: "display 2 (Studio Display)",
+      bounds: { x: 1512, y: -200, width: 2560, height: 1440 },
+      imageWidth: 1280,
+      imageHeight: 720,
+    };
+    expect(fromScreenPoint(secondDisplay, { x: 2792, y: 520 })).toEqual({ x: 640, y: 360 });
+    expect(fromScreenPoint(secondDisplay, { x: 700, y: 400 })).toBeUndefined();
   });
 });
 

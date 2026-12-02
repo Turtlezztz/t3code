@@ -81,13 +81,19 @@ const ComputerActTool = Tool.make("computer_act", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse);
 
 const ComputerPointTool = Tool.make("computer_point", {
-  description: `Show the user where something is: an orange pointer with an optional label appears on their screen at ${COORDINATES} for a few seconds. It does not click.`,
+  description: `Show the user where something is: an orange pointer with an optional label appears on their screen at ${COORDINATES} for a few seconds. It does not click. To guide the user through steps, set waitForClick and point at each step after they click the last one.`,
   parameters: Schema.Struct({
     x: Pixel("What to point at."),
     y: Pixel("What to point at."),
     label: Schema.optional(
       Schema.String.check(Schema.isMaxLength(80)).annotate({
         description: "A few words beside the pointer.",
+      }),
+    ),
+    waitForClick: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Keep pointing until the user clicks, up to 50 seconds, and return where they clicked.",
       }),
     ),
   }),

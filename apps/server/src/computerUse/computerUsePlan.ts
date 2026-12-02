@@ -169,6 +169,26 @@ export function toScreenPoint(
   };
 }
 
+/** Maps global display points back to a pixel in the last screenshot, if it falls inside it. */
+export function fromScreenPoint(
+  geometry: CaptureGeometry,
+  point: ScreenPoint,
+): ScreenPoint | undefined {
+  const { bounds } = geometry;
+  if (
+    point.x < bounds.x ||
+    point.y < bounds.y ||
+    point.x > bounds.x + bounds.width ||
+    point.y > bounds.y + bounds.height
+  ) {
+    return undefined;
+  }
+  return {
+    x: ((point.x - bounds.x) * geometry.imageWidth) / bounds.width,
+    y: ((point.y - bounds.y) * geometry.imageHeight) / bounds.height,
+  };
+}
+
 const MODIFIER_FLAGS: Readonly<Record<string, number>> = {
   cmd: 0x100000,
   command: 0x100000,
