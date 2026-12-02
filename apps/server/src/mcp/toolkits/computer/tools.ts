@@ -83,8 +83,8 @@ const ComputerActTool = Tool.make("computer_act", {
 const ComputerPointTool = Tool.make("computer_point", {
   description: `Show the user where something is: an orange pointer with an optional label appears on their screen at ${COORDINATES} for a few seconds. It does not click.`,
   parameters: Schema.Struct({
-    x: Pixel("Where the pointer's tip goes."),
-    y: Pixel("Where the pointer's tip goes."),
+    x: Pixel("What to point at."),
+    y: Pixel("What to point at."),
     label: Schema.optional(
       Schema.String.check(Schema.isMaxLength(80)).annotate({
         description: "A few words beside the pointer.",
