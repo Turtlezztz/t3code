@@ -32,6 +32,7 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "thread",
   "linked-thread",
+  "activity",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -57,6 +58,8 @@ export type RightPanelSurface =
       splitDirection?: "horizontal" | "vertical";
     }
   | { id: "diff"; kind: "diff" }
+  /** The thread's plan, commands, usage and agents in one tab. */
+  | { id: "activity"; kind: "activity" }
   | {
       id: "files";
       kind: "files";
@@ -299,6 +302,8 @@ const singletonSurface = (
       return { id: "pull-requests", kind };
     case "device":
       return { id: "device", kind };
+    case "activity":
+      return { id: "activity", kind };
   }
 };
 

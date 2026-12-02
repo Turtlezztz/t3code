@@ -20,12 +20,16 @@ import {
 import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 
+/** The gap between stacked cards, in px; matches `gap-2`. */
+const PANE_GAP = 8;
+
 export function ThreadDetailsCard({
   threadRef,
   anchor,
   handle,
   contentKey,
   onContextMenu,
+  extraPanes,
   children,
 }: {
   threadRef: ScopedThreadRef;
@@ -34,6 +38,8 @@ export function ThreadDetailsCard({
   /** Changes when the set of rendered items changes, so cached heights are measured again. */
   contentKey: string;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  /** Further cards stacked under this one, each its own surface. */
+  extraPanes?: ReactNode;
   children: (density: "full" | "compact" | "essential") => ReactNode;
 }) {
   const gt = useGT();
@@ -70,6 +76,7 @@ export function ThreadDetailsCard({
       useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", false);
   }, [mode, popoverOpen, threadRef]);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
+  const [panesElement, setPanesElement] = useState<HTMLDivElement | null>(null);
   const { environmentId, threadId } = threadRef;
   // Re-measures when the density or measurement key changes, so each density's
   // height is measured once it renders.
@@ -96,17 +103,20 @@ export function ThreadDetailsCard({
       // Only the laid-out DOM knows the full card height, and the canvas keeps preview
       // frames clear of it, so it is reported from this measure effect.
       if (density === "full" && cardWidth !== undefined) {
+        // The cards below take room too, so whatever the canvas keeps clear of this card clears them.
+        const panesHeight = panesElement?.offsetHeight ?? 0;
         measureDetailsCard?.({
           threadRef: { environmentId, threadId },
           width: cardWidth,
-          fullContentHeight: next,
+          fullContentHeight: next + (panesHeight > 0 ? panesHeight + PANE_GAP : 0),
         });
       }
     };
     measure();
-    return observeResize(element, measure);
+    return observeResize(panesElement ? [element, panesElement] : element, measure);
   }, [
     contentElement,
+    panesElement,
     density,
     measurementKey,
     cardWidth,
@@ -114,10 +124,15 @@ export function ThreadDetailsCard({
     environmentId,
     threadId,
   ]);
+  const panes = (
+    <div ref={setPanesElement} className="flex shrink-0 flex-col gap-2 empty:hidden">
+      {extraPanes}
+    </div>
+  );
   const card = (
     <div
       className={cn(
-        "dropdown-glass isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
+        "dropdown-glass isolate contain-paint grid max-h-full min-h-0 grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
         mode === "popover" &&
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
@@ -154,7 +169,7 @@ export function ThreadDetailsCard({
           data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
           // Skip the return transition to avoid overlapping the rising preview.
           className={cn(
-            "absolute z-20",
+            "absolute z-20 flex flex-col gap-2",
             topInset > 0 && "transition-[top] duration-150 ease-out motion-reduce:transition-none",
           )}
           style={{
@@ -167,6 +182,7 @@ export function ThreadDetailsCard({
           data-thread-details-panel="inline"
         >
           {card}
+          {panes}
         </aside>
       ) : null}
       {/* Rendered in both modes: base-ui keeps a popup that unmounts mid-open
@@ -191,8 +207,13 @@ export function ThreadDetailsCard({
         padding="none"
       >
         {mode === "popover" ? (
-          <div data-density={density} data-thread-details-panel="popover">
+          <div
+            className="flex flex-col gap-2"
+            data-density={density}
+            data-thread-details-panel="popover"
+          >
             {card}
+            {panes}
           </div>
         ) : null}
       </PopoverPopup>
