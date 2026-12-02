@@ -94,6 +94,10 @@ html, body {
     radial-gradient(80% 50% at 110% 120%, rgba(255,255,255,0.18), transparent 60%);
   mix-blend-mode: soft-light;
 }
+/* Real Liquid Glass sits behind the page: no painted tint, rim or highlight on top of it. */
+.native .glass { background: transparent; box-shadow: none; }
+.native .glass::before { display: none; }
+.native .ask { background: color-mix(in srgb, var(--card) 70%, transparent); }
 .glass.attention::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   box-shadow: inset 0 0 0 1.5px var(--attention), inset 0 0 14px var(--attention-glow);
@@ -348,11 +352,14 @@ setInterval(() => { if (!expanded) render(); }, 30000);
 render();
 `;
 
-export function buildStatusOverlayDataUrl(copy: StatusOverlayPageCopy): string {
+export function buildStatusOverlayDataUrl(
+  copy: StatusOverlayPageCopy,
+  options: { readonly nativeGlass: boolean } = { nativeGlass: false },
+): string {
   // JSON in a script must not be able to close the script element.
   const copyJson = JSON.stringify(copy).replace(/</g, "\\u003c");
   const html = `<!doctype html>
-<html>
+<html${options.nativeGlass ? ' class="native"' : ""}>
   <head>
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy"

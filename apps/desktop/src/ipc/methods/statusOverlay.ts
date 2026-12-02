@@ -9,6 +9,9 @@ import { StatusOverlayAction, StatusOverlaySnapshot } from "@t3tools/contracts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import { m } from "../../i18n/messages.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
+import { loadLiquidGlass } from "../../statusOverlay/LiquidGlass.ts";
 import { buildStatusOverlayDataUrl } from "../../statusOverlay/StatusOverlayPage.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
@@ -64,7 +67,28 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const platform = environment.platform;
+  const kernelRelease = yield* HostProcess.KernelRelease;
   const preloadPath = environment.path.join(environment.dirname, "status-overlay-preload.cjs");
+  const glass = yield* Effect.promise(() =>
+    loadLiquidGlass({
+      platform,
+      kernelRelease,
+      libraryPath: environment.isPackaged
+        ? environment.path.join(
+            environment.resourcesPath,
+            "liquid-glass",
+            "libt3-liquid-glass.dylib",
+          )
+        : environment.path.join(
+            environment.rootDir,
+            "native",
+            "liquid-glass",
+            "build",
+            environment.processArch,
+            "libt3-liquid-glass.dylib",
+          ),
+    }),
+  );
 
   let overlay: Electron.BrowserWindow | null = null;
   let loaded = false;
@@ -110,7 +134,8 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
       ...(platform === "darwin"
         ? {
             type: "panel" as const,
-            vibrancy: "popover" as const,
+            // Liquid Glass replaces vibrancy when the native library attaches below.
+            ...(glass === null ? { vibrancy: "popover" as const } : {}),
             visualEffectState: "active" as const,
             roundedCorners: true,
           }
@@ -126,6 +151,8 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
       },
     });
     window.setAlwaysOnTop(true, platform === "darwin" ? "floating" : "normal");
+    const nativeGlass = glass !== null && glass.attach(window, 17);
+    if (glass !== null && !nativeGlass) window.setVibrancy("popover");
     if (platform === "darwin") {
       window.setVisibleOnAllWorkspaces(true, {
         visibleOnFullScreen: true,
@@ -145,7 +172,7 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
         loaded = false;
       }
     });
-    void window.loadURL(buildStatusOverlayDataUrl(overlayCopy()));
+    void window.loadURL(buildStatusOverlayDataUrl(overlayCopy(), { nativeGlass }));
     overlay = window;
     return window;
   };
@@ -157,7 +184,10 @@ export const installStatusOverlay = Effect.fn("desktop.ipc.installStatusOverlay"
     if (!isOverlaySender(event) || overlay === null) return;
     const size = Option.getOrNull(decodeResize(raw));
     if (size === null) return;
-    overlay.setBounds(anchorBounds(size.width, size.height), platform === "darwin");
+    const bounds = anchorBounds(size.width, size.height);
+    // A capsule when collapsed, a rounded card when open, matching the page.
+    glass?.setCornerRadius(overlay, size.expanded ? 18 : bounds.height / 2);
+    overlay.setBounds(bounds, platform === "darwin");
     if (!overlay.isVisible()) overlay.showInactive();
   };
 
