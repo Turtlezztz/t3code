@@ -123,9 +123,14 @@ function run(argv) {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const primaryHeight = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
-  const width = 360;
-  const height = 64;
-  const frameAt = (x, y) => $.NSMakeRect(x - 2, primaryHeight - y - height + 2, width, height);
+  const width = 380;
+  const height = 80;
+  // The glow needs room inside the window, and the tip stops short of the target so the
+  // pointer does not cover what it points at.
+  const margin = 14;
+  const gap = 8;
+  const frameAt = (x, y) =>
+    $.NSMakeRect(x + gap - margin, primaryHeight - (y + gap - margin) - height, width, height);
   const start = input.fromX === undefined ? frameAt(input.x, input.y) : frameAt(input.fromX, input.fromY);
   const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
     start,
@@ -144,19 +149,23 @@ function run(argv) {
   view.wantsLayer = true;
   const accent = $.CGColorCreateGenericRGB(1, 0.42, 0.1, 1);
   const path = $.CGPathCreateMutable();
-  // A triangle whose tip is the target, leaning up and to the left.
-  $.CGPathMoveToPoint(path, null, 3, height - 3);
-  $.CGPathAddLineToPoint(path, null, 8, height - 24);
-  $.CGPathAddLineToPoint(path, null, 24, height - 9);
+  // A triangle leaning up and to the left, its tip just below and right of the target.
+  const tipY = height - margin;
+  $.CGPathMoveToPoint(path, null, margin, tipY);
+  $.CGPathAddLineToPoint(path, null, margin + 5, tipY - 21);
+  $.CGPathAddLineToPoint(path, null, margin + 21, tipY - 6);
   $.CGPathCloseSubpath(path);
   const cursor = $.CAShapeLayer.layer;
   cursor.path = path;
   cursor.fillColor = accent;
-  cursor.strokeColor = $.CGColorCreateGenericRGB(1, 1, 1, 1);
-  cursor.lineWidth = 2;
+  // A stroke in the fill color rounds the corners without drawing a border.
+  cursor.strokeColor = accent;
+  cursor.lineWidth = 3;
   cursor.lineJoin = "round";
-  cursor.shadowOpacity = 0.35;
-  cursor.shadowRadius = 3;
+  cursor.shadowColor = $.CGColorCreateGenericRGB(1, 0.12, 0.08, 1);
+  cursor.shadowOpacity = 0.85;
+  cursor.shadowRadius = 6;
+  cursor.shadowOffset = $.CGSizeMake(0, 0);
   view.layer.addSublayer(cursor);
   if (input.label) {
     const label = $.NSTextField.labelWithString(input.label);
@@ -167,7 +176,7 @@ function run(argv) {
     const textSize = label.frame.size;
     const pillWidth = Math.min(textSize.width + 24, width - 24);
     const pillHeight = textSize.height + 10;
-    const pillFrame = $.NSMakeRect(20, height - 28 - pillHeight, pillWidth, pillHeight);
+    const pillFrame = $.NSMakeRect(margin + 20, tipY - 24 - pillHeight, pillWidth, pillHeight);
     // Liquid Glass on macOS 26 and later; a blurred material before it.
     const glass = $.NSClassFromString("NSGlassEffectView").isNil()
       ? undefined
