@@ -12609,5 +12609,26 @@
   "0ee67c40e79362f8": "Workspace folder missing",
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
   "9ed416604a3e6a5f": "The conversation stays with the thread. Files stay in their current folder.",
-  "6837963e9a802a65": "Current folder"
+  "6837963e9a802a65": "Current folder",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Used the computer ", ["count"], " time"],
+        "other": ["Used the computer ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to use the computer ", ["count"], " time"],
+        "other": ["Tried to use the computer ", ["count"], " times"]
+      }
+    ]
+  ],
+  "179f15886604cae9": "Let agents see a Mac's screen and point at things on it. Agents in full-access threads can also click and type. macOS asks for Screen Recording and Accessibility access the first time. Applies to new agent sessions."
 }

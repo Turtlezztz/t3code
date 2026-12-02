@@ -22304,5 +22304,28 @@
   "9ed416604a3e6a5f": "Der Gesprächsverlauf bleibt im Thread. Die Dateien bleiben in ihrem aktuellen Ordner.",
   "6837963e9a802a65": "Aktueller Ordner",
   "cf13d3cec58613fb": "Kein Projekt",
-  "dbdefddd97dbdbac": "Thread verschieben"
+  "dbdefddd97dbdbac": "Thread verschieben",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Computer ", ["count"], "-mal verwendet"],
+        "other": ["Computer ", ["count"], "-mal verwendet"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Computer-Nutzung ", ["count"], "-mal versucht"],
+        "other": ["Computer-Nutzung ", ["count"], "-mal versucht"]
+      }
+    ]
+  ],
+  "3ed3239c25a1d2f6": "Agenten dürfen den Bildschirm dieses Macs sehen und auf Dinge darauf zeigen. Agenten in Threads mit Vollzugriff können außerdem klicken und tippen. macOS fragt beim ersten Mal nach Zugriff auf Bildschirmaufnahme und Bedienungshilfen. Gilt für neue Agentensitzungen.",
+  "1526d3bca5b73afa": "Computernutzung (Alpha)",
+  "fe1956958b2f128c": "alpha computernutzung bildschirm screenshot klicken tippen maus tastatur zeiger steuerung mac computer use screen click type mouse keyboard pointer control"
 }

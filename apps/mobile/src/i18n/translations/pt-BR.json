@@ -12809,5 +12809,26 @@
   "0ee67c40e79362f8": "Pasta de trabalho ausente",
   "2df76011417604dd": "Esta conversa continuará em uma pasta vazia. O histórico permanece aqui.",
   "9ed416604a3e6a5f": "O histórico da conversa é mantido. Os arquivos ficam na pasta atual.",
-  "6837963e9a802a65": "Pasta atual"
+  "6837963e9a802a65": "Pasta atual",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Usou o computador ", ["count"], " vez"],
+        "other": ["Usou o computador ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou usar o computador ", ["count"], " vez"],
+        "other": ["Tentou usar o computador ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "179f15886604cae9": "Permite que agentes vejam a tela de um Mac e apontem para itens nela. Agentes em threads com acesso total também podem clicar e digitar. Na primeira vez, o macOS pede acesso a Gravação de Tela e Acessibilidade. Vale para novas sessões de agentes."
 }

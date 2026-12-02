@@ -22100,5 +22100,28 @@
   "9ed416604a3e6a5f": "Konversationen följer med tråden. Filerna ligger kvar i den nuvarande mappen.",
   "6837963e9a802a65": "Nuvarande mapp",
   "cf13d3cec58613fb": "Inget projekt",
-  "dbdefddd97dbdbac": "Flytta tråd"
+  "dbdefddd97dbdbac": "Flytta tråd",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Använde datorn ", ["count"], " gång"],
+        "other": ["Använde datorn ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte använda datorn ", ["count"], " gång"],
+        "other": ["Försökte använda datorn ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "3ed3239c25a1d2f6": "Låt agenter se den här Macens skärm och peka på saker på den. Agenter i trådar med full åtkomst kan också klicka och skriva. Första gången ber macOS om åtkomst till skärminspelning och hjälpmedel. Gäller nya agentsessioner.",
+  "1526d3bca5b73afa": "Datoranvändning (alfa)",
+  "fe1956958b2f128c": "alfa datoranvändning skärm skärmbild klicka skriva mus tangentbord pekare styrning mac computer use screen click type mouse keyboard pointer"
 }

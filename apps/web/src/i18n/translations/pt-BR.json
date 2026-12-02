@@ -22250,5 +22250,28 @@
   "9ed416604a3e6a5f": "O histórico da conversa é mantido. Os arquivos ficam na pasta atual.",
   "6837963e9a802a65": "Pasta atual",
   "cf13d3cec58613fb": "Nenhum projeto",
-  "dbdefddd97dbdbac": "Mover thread"
+  "dbdefddd97dbdbac": "Mover thread",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Usou o computador ", ["count"], " vez"],
+        "other": ["Usou o computador ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou usar o computador ", ["count"], " vez"],
+        "other": ["Tentou usar o computador ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "3ed3239c25a1d2f6": "Permite que agentes vejam a tela deste Mac e apontem para itens nela. Agentes em threads com acesso total também podem clicar e digitar. Na primeira vez, o macOS pede acesso a Gravação de Tela e Acessibilidade. Vale para novas sessões de agentes.",
+  "1526d3bca5b73afa": "Uso do computador (alfa)",
+  "fe1956958b2f128c": "alfa uso do computador tela captura clicar digitar mouse teclado ponteiro controle mac computer use screen click type keyboard pointer"
 }

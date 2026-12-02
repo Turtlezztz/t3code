@@ -21946,5 +21946,28 @@
   "9ed416604a3e6a5f": "The conversation stays with the thread. Files stay in their current folder.",
   "6837963e9a802a65": "Current folder",
   "cf13d3cec58613fb": "No project",
-  "dbdefddd97dbdbac": "Move thread"
+  "dbdefddd97dbdbac": "Move thread",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Used the computer ", ["count"], " time"],
+        "other": ["Used the computer ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to use the computer ", ["count"], " time"],
+        "other": ["Tried to use the computer ", ["count"], " times"]
+      }
+    ]
+  ],
+  "3ed3239c25a1d2f6": "Let agents see this Mac's screen and point at things on it. Agents in full-access threads can also click and type. macOS asks for Screen Recording and Accessibility access the first time. Applies to new agent sessions.",
+  "1526d3bca5b73afa": "Computer use (alpha)",
+  "fe1956958b2f128c": "alpha computer use screen screenshot click type mouse keyboard pointer control mac"
 }

@@ -22236,5 +22236,28 @@
   "9ed416604a3e6a5f": "La conversación sigue en el hilo. Los archivos se quedan en su carpeta actual.",
   "6837963e9a802a65": "Carpeta actual",
   "cf13d3cec58613fb": "Sin proyecto",
-  "dbdefddd97dbdbac": "Mover hilo"
+  "dbdefddd97dbdbac": "Mover hilo",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se usó la computadora ", ["count"], " vez"],
+        "other": ["Se usó la computadora ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se intentó usar la computadora ", ["count"], " vez"],
+        "other": ["Se intentó usar la computadora ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "3ed3239c25a1d2f6": "Permite que los agentes vean la pantalla de este Mac y señalen cosas en ella. Los agentes en hilos con acceso total también pueden hacer clic y escribir. macOS pide acceso a Grabación de pantalla y Accesibilidad la primera vez. Se aplica a las nuevas sesiones de agentes.",
+  "1526d3bca5b73afa": "Uso de la computadora (alfa)",
+  "fe1956958b2f128c": "alfa uso de la computadora pantalla captura clic escribir ratón teclado puntero control mac computer use screen click type mouse keyboard pointer"
 }

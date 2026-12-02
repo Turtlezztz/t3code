@@ -23844,5 +23844,32 @@
   "9ed416604a3e6a5f": "Historia rozmowy zostanie w wątku. Pliki pozostaną w bieżącym folderze.",
   "6837963e9a802a65": "Bieżący folder",
   "cf13d3cec58613fb": "Brak projektu",
-  "dbdefddd97dbdbac": "Przenieś wątek"
+  "dbdefddd97dbdbac": "Przenieś wątek",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Użyto komputera ", ["count"], " raz"],
+        "few": ["Użyto komputera ", ["count"], " razy"],
+        "many": ["Użyto komputera ", ["count"], " razy"],
+        "other": ["Użyto komputera ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano użyć komputera ", ["count"], " raz"],
+        "few": ["Próbowano użyć komputera ", ["count"], " razy"],
+        "many": ["Próbowano użyć komputera ", ["count"], " razy"],
+        "other": ["Próbowano użyć komputera ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "3ed3239c25a1d2f6": "Pozwala agentom widzieć ekran tego Maca i wskazywać na nim elementy. Agenci w wątkach z pełnym dostępem mogą też klikać i pisać. Za pierwszym razem macOS poprosi o dostęp do nagrywania ekranu i dostępności. Dotyczy nowych sesji agentów.",
+  "1526d3bca5b73afa": "Używanie komputera (alfa)",
+  "fe1956958b2f128c": "alfa używanie komputera ekran zrzut kliknięcie pisanie mysz klawiatura wskaźnik sterowanie mac computer use screen click type mouse keyboard pointer"
 }

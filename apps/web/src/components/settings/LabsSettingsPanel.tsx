@@ -47,6 +47,7 @@ export function LabsSettingsPanel() {
         <PromptSuggestionsRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
+        <ComputerUseRow />
         <AgentFeedbackRow />
       </SettingsSection>
     </SettingsPageContainer>
@@ -375,6 +376,40 @@ function FastWorktreeCheckoutRow() {
           checked={settings.fastWorktreeCheckout}
           onCheckedChange={(checked) => updateSettings({ fastWorktreeCheckout: Boolean(checked) })}
           aria-label={gt`Fast worktree checkout`}
+        />
+      }
+    />
+  );
+}
+
+/** Shows only when every machine in scope is a Mac, since only macOS servers offer it. */
+function ComputerUseRow() {
+  const searchableSetting = useSearchableSetting();
+  const { scope, connectedEnvironments } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    connectedEnvironments.length === 0 ||
+    connectedEnvironments.some(
+      (environment) => environment.serverConfig?.environment.capabilities.computerUse !== true,
+    )
+  )
+    return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("computer-use-alpha")}
+      settingKeys={["computerUseEnabled"]}
+      description={gt`Let agents see this Mac's screen and point at things on it. Agents in full-access threads can also click and type. macOS asks for Screen Recording and Accessibility access the first time. Applies to new agent sessions.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["computerUseEnabled"]}
+          checked={settings.computerUseEnabled}
+          onCheckedChange={(checked) => updateSettings({ computerUseEnabled: Boolean(checked) })}
+          aria-label={gt`Computer use`}
         />
       }
     />

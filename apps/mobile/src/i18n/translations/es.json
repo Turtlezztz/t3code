@@ -12817,5 +12817,26 @@
   "0ee67c40e79362f8": "Falta la carpeta de trabajo",
   "2df76011417604dd": "Este hilo continuará en una carpeta vacía. La conversación se queda aquí.",
   "9ed416604a3e6a5f": "La conversación sigue en el hilo. Los archivos se quedan en su carpeta actual.",
-  "6837963e9a802a65": "Carpeta actual"
+  "6837963e9a802a65": "Carpeta actual",
+  "65d6aec2371377ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se usó la computadora ", ["count"], " vez"],
+        "other": ["Se usó la computadora ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "7af77c9e2c56dfa8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se intentó usar la computadora ", ["count"], " vez"],
+        "other": ["Se intentó usar la computadora ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "179f15886604cae9": "Permite que los agentes vean la pantalla de un Mac y señalen cosas en ella. Los agentes en hilos con acceso total también pueden hacer clic y escribir. macOS pide acceso a Grabación de pantalla y Accesibilidad la primera vez. Se aplica a las nuevas sesiones de agentes."
 }
