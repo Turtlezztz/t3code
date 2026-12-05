@@ -2706,6 +2706,24 @@ describe("orphan worktree reports", () => {
     ),
   );
 
+  it.live("reports a Docker project's leftovers one level deeper, not its own folder", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture();
+        fixture.setThreads([]);
+        const own = `${fixture.config.worktreesDir}/docker/project-1`;
+        const folder = `${own}/repository/leftover`;
+        yield* fixture.fs.makeDirectory(folder, { recursive: true });
+        yield* fixture.fs.makeDirectory(`${fixture.config.worktreesDir}/docker/project-2`);
+        for (const old of [folder, own, `${fixture.config.worktreesDir}/docker/project-2`]) {
+          yield* fixture.fs.utimes(old, 1, 1);
+        }
+        const report = yield* fixture.service.runNow;
+        expect(report.entries.map((entry) => entry.path)).toEqual([folder]);
+      }),
+    ),
+  );
+
   it.live("reports linked worktrees nested deeper inside a plain folder", () =>
     runCleanupTest(
       Effect.gen(function* () {

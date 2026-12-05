@@ -1,9 +1,11 @@
 import {
   CommandId,
+  isExperimentalProjectContainerDistro,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
   type Project,
+  type ProjectContainerConfig,
   type ProjectCreatePayload,
   type ProjectTrackedFolder,
   type ProjectUpdatePayload,
@@ -42,6 +44,8 @@ import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import * as ServerConfig from "../config.ts";
+import { sharedFolderProblem, sharedFolderProblemText } from "../container/dockerRecipe.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
@@ -188,6 +192,8 @@ export class ProjectService extends Context.Service<
     readonly listShells: (options?: {
       readonly projectIds?: ReadonlyArray<ProjectId>;
     }) => Effect.Effect<ReadonlyArray<OrchestrationProjectShell>, ProjectOperationError>;
+    /** Brings the stored tracked folders in step with the disk now, as after a clone into it. */
+    readonly refreshFolders: (projectId: ProjectId) => Effect.Effect<void>;
   }
 >()("t3/project/ProjectService") {}
 
@@ -206,6 +212,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
     Effect.provide(ProcessRunner.layer),
   );
@@ -228,6 +235,7 @@ export const make = Effect.gen(function* () {
     projectIcon: row.projectIcon,
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
+    container: row.container,
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -267,6 +275,16 @@ export const make = Effect.gen(function* () {
       );
     });
   });
+
+  const refreshFolders = Effect.fn("ProjectService.refreshFolders")(
+    function* (projectId: ProjectId) {
+      const row = yield* readRow(projectId);
+      if (Option.isNone(row)) return;
+      folderSyncDue.delete(projectId);
+      yield* syncFolders(row.value);
+    },
+    Effect.ignoreCause({ log: true }),
+  );
 
   const hydrate = Effect.fn("ProjectService.hydrate")(function* (row: ProjectStore.ProjectRow) {
     if (row.deletedAt === null) {
@@ -390,6 +408,54 @@ export const make = Effect.gen(function* () {
       projectId,
       detail: `${workspaceRoot.trim()} is inside WSL. Add it to the WSL backend instead of the Windows one.`,
     });
+  });
+
+  const validateContainer = Effect.fn("ProjectService.validateContainer")(function* (
+    projectId: ProjectId,
+    container: ProjectContainerConfig | null | undefined,
+    workspaceRoot: string,
+  ) {
+    if (container == null) return;
+    const invalid = (detail: string) => new ProjectInvalidError({ projectId, detail });
+    // The project folder is mounted into the container whole.
+    const guarded = {
+      home: yield* HostProcess.HomeDirectory,
+      dataDirs: [serverConfig.baseDir, serverConfig.stateDir],
+    };
+    const realRoot = yield* fileSystem
+      .realPath(workspaceRoot)
+      .pipe(Effect.orElseSucceed(() => workspaceRoot));
+    const wide =
+      sharedFolderProblem(path, workspaceRoot, guarded) ??
+      sharedFolderProblem(path, realRoot, guarded);
+    if (wide !== null) {
+      return yield* invalid(
+        `${sharedFolderProblemText(workspaceRoot, wide)} Pick a folder of its own for the project.`,
+      );
+    }
+    if (yield* HostProcess.isWindows) {
+      return yield* invalid(
+        "Docker projects are not available on Windows hosts yet. Use a macOS or Linux machine, or keep this a host project.",
+      );
+    }
+    if (isExperimentalProjectContainerDistro(container.distro)) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectOperationError({ operation: "dispatch-project-command", projectId, cause }),
+        ),
+      );
+      if (!settings.dockerExperimentalDistros) {
+        return yield* invalid(
+          `The ${container.distro} image is experimental. Turn on experimental Docker distros in Settings → Labs, or use Ubuntu.`,
+        );
+      }
+    }
+    const ports = container.publishedPorts ?? [];
+    const duplicate = ports.find((port, index) => ports.indexOf(port) !== index);
+    if (duplicate !== undefined) {
+      return yield* invalid(`Port ${duplicate} is published twice. List each port once.`);
+    }
   });
 
   const commit = Effect.fn("ProjectService.commit")(function* (
@@ -600,6 +666,7 @@ export const make = Effect.gen(function* () {
         createIfMissing: input.createWorkspaceRootIfMissing ?? false,
       });
       yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
+      yield* validateContainer(input.projectId, input.container, workspaceRoot);
       const trackedFolders = yield* normalizeTrackedFolders(
         input.projectId,
         workspaceRoot,
@@ -617,6 +684,7 @@ export const make = Effect.gen(function* () {
             : { defaultModelSelection: input.defaultModelSelection }),
           ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
           trackedFolders,
+          ...(input.container == null ? {} : { container: input.container }),
         },
         undefined,
         saveProjectSettings(input.projectId, {
@@ -649,6 +717,14 @@ export const make = Effect.gen(function* () {
       if (workspaceRoot !== previousRoot) {
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       }
+      // A Docker project's folder is checked when either it or the container setting changes.
+      if (input.container !== undefined || workspaceRoot !== previousRoot) {
+        yield* validateContainer(
+          input.projectId,
+          input.container === undefined ? existing.value.container : input.container,
+          workspaceRoot,
+        );
+      }
       const command = {
         type: "project.meta.update",
         commandId: input.commandId,
@@ -665,6 +741,7 @@ export const make = Effect.gen(function* () {
           ? {}
           : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+        ...(input.container === undefined ? {} : { container: input.container }),
         ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
         ...(input.archived === undefined ? {} : { archived: input.archived }),
       } as const;
@@ -953,6 +1030,7 @@ export const make = Effect.gen(function* () {
     listPage,
     getShell,
     listShells,
+    refreshFolders,
   });
 });
 

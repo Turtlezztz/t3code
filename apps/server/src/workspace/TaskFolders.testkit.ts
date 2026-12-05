@@ -1,6 +1,7 @@
 import {
   type ManagedPolicyDocument,
   type OrchestrationV2ThreadShell,
+  type ProjectContainerConfig,
   ProjectId,
   type ProjectTrackedFolder,
   type TaskFolderError,
@@ -30,6 +31,8 @@ export interface TaskFoldersTestState {
   workspaceRoot: string;
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
   thread: { worktreePath: string | null; branch: string | null } | null;
+  /** Set for a Docker project. */
+  container?: ProjectContainerConfig | null;
   /** Runs after each read of an approval, in the fiber that asked. */
   onApprovalRead?: Effect.Effect<void>;
   /** Runs after each listing of a repository's branches, in the fiber that asked. */
@@ -84,6 +87,7 @@ export const layerTaskFoldersWithGit = (
     faviconPath: null,
     projectIcon: null,
     scripts: [],
+    container: state.container ?? null,
     pinnedAt: null,
     archivedAt: null,
     createdAt: "2026-06-21T00:00:00.000Z",

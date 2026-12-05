@@ -59,6 +59,8 @@ interface ComposerSelectionInput {
     SetStateAction<Record<string, boolean>>
   >;
   readonly scheduleComposerFocus: () => void;
+  /** Set for a Docker project, whose agents sign in inside its container, not on the host. */
+  readonly openProjectContainerSettings: (() => void) | null;
 }
 
 /**
@@ -84,6 +86,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus,
+    openProjectContainerSettings,
   } = input;
   const messages = useMessages();
   const navigate = useNavigate();
@@ -107,6 +110,10 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const handleRuntimeModeChangeStable = useStableCallback(handleRuntimeModeChange);
 
   const openProviderSetup = (instanceId: ProviderInstanceId) => {
+    if (openProjectContainerSettings) {
+      openProjectContainerSettings();
+      return;
+    }
     void navigate({
       to: "/settings/providers",
       search: { environmentId, instanceId },

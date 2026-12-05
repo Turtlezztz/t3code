@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, EventId, ProjectId, type ProjectScript } from "@t3tools/contracts";
+import {
+  CommandId,
+  EventId,
+  type ProjectContainerConfig,
+  ProjectId,
+  type ProjectScript,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Result from "effect/Result";
 
@@ -25,6 +31,7 @@ const row = (overrides: Partial<ProjectRow> = {}): ProjectRow => ({
   projectIcon: null,
   scripts: [],
   trackedFolders: [],
+  container: null,
   pinnedAt: null,
   archivedAt: null,
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -142,6 +149,40 @@ describe("planProjectCommand", () => {
     assert.notProperty(create(), "trackedFolders");
     assert.deepEqual(update([]).trackedFolders, []);
     assert.notProperty(update(), "trackedFolders");
+  });
+
+  it("records a container on create, replaces it on update and clears it with null", () => {
+    const container: ProjectContainerConfig = { distro: "ubuntu", architecture: "native" };
+    const create = (value?: ProjectContainerConfig | null) =>
+      payloadOf(
+        plan({
+          type: "project.create",
+          commandId: CommandId.make("cmd-create-container"),
+          projectId,
+          title: "Docker",
+          workspaceRoot: "/tmp/scripts",
+          ...(value === undefined ? {} : { container: value }),
+        }),
+      );
+    const update = (value?: ProjectContainerConfig | null) =>
+      payloadOf(
+        plan(
+          {
+            type: "project.meta.update",
+            commandId: CommandId.make("cmd-update-container"),
+            projectId,
+            ...(value === undefined ? {} : { container: value }),
+          },
+          { project: row({ container }) },
+        ),
+      );
+    assert.deepEqual(create(container).container, container);
+    assert.notProperty(create(), "container");
+    assert.notProperty(create(null), "container");
+    const replaced = { distro: "debian", architecture: "amd64", publishedPorts: [3000] } as const;
+    assert.deepEqual(update(replaced).container, replaced);
+    assert.isNull(update(null).container);
+    assert.notProperty(update(), "container");
   });
 
   it("rejects a workspace root held by another active project", () => {

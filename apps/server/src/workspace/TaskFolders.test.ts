@@ -21,6 +21,7 @@ import type * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { dockerWorktreesDirectory } from "../worktreesDirectory.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
@@ -929,6 +930,27 @@ it.live("gives every repository one branch name when one of them already has it"
         yield* run(path.join(taskFolder.root, "web"), "symbolic-ref", "--short", "HEAD"),
         "fix-login-2",
       );
+    }),
+  ),
+);
+
+it.live("puts a Docker project's task folder in the project's own part of the worktrees", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { path, tmp, repository } = yield* fixture;
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api);
+      state.container = { distro: "ubuntu", architecture: "native" };
+      const config = yield* ServerConfig.ServerConfig;
+
+      const { taskFolder } = yield* create("feature");
+
+      const own = dockerWorktreesDirectory(path, config.worktreesDir, projectId);
+      assert.isTrue(taskFolder.root.startsWith(`${own}${path.sep}`), taskFolder.root);
+      for (const repositoryWorktree of taskFolder.repositories) {
+        assert.isTrue(repositoryWorktree.worktreePath.startsWith(`${own}${path.sep}`));
+      }
     }),
   ),
 );

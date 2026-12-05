@@ -51,7 +51,7 @@ import {
   removeEmptyDirectory,
   type RemoveEmptyDirectoryError,
 } from "../vcs/removeEmptyDirectory.ts";
-import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import { dockerWorktreesDirectory, resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
@@ -873,6 +873,14 @@ const make = Effect.gen(function* () {
           "The worktree location must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.",
       });
     }
+    // A Docker project's task folders go where only its own container mounts them.
+    const project = yield* projects
+      .get(taskPlan.projectId)
+      .pipe(Effect.mapError(fail("create", "Could not read the project")));
+    const projectParent =
+      Option.isSome(project) && project.value.container != null
+        ? dockerWorktreesDirectory(path, parent, taskPlan.projectId)
+        : parent;
     const hash = yield* digest.digest(
       Digest.sha256,
       new TextEncoder().encode(`${taskPlan.projectId}\0${taskPlan.anchor}\0${branch}`),
@@ -884,7 +892,7 @@ const make = Effect.gen(function* () {
       prefix += character;
     }
     const base = path.join(
-      parent,
+      projectParent,
       path.basename(taskPlan.anchor) || "workspace",
       `${prefix}-${Hex.encode(hash).slice(0, 16)}`,
     );

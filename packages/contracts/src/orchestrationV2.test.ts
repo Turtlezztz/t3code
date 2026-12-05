@@ -19,8 +19,10 @@ import {
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
+  OrchestrationV2AppThreadJson,
   OrchestrationV2RpcSchemas,
   OrchestrationV2Subagent,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2SubagentJson,
   OrchestrationV2ThreadHistoryPage,
@@ -514,6 +516,48 @@ describe("thread open stats", () => {
     const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
     expect(decode({ ...shell, opens }).opens).toEqual(opens);
     expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();
+  });
+});
+
+describe("thread workspace scope", () => {
+  const thread = {
+    id: "thread-test",
+    projectId: "project-test",
+    title: "Thread",
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: { rootThreadId: "thread-test", parentThreadId: null, relationshipToParent: null },
+    forkedFrom: null,
+    createdBy: "user",
+    creationSource: "web",
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    archivedAt: null,
+    deletedAt: null,
+  };
+  const decodeThread = Schema.decodeUnknownSync(OrchestrationV2AppThreadJson);
+
+  it("reads a thread stored before scopes existed as the whole project", () => {
+    expect(decodeThread(thread).workspaceScope).toBeUndefined();
+    expect(decodeThread({ ...thread, workspaceScope: null }).workspaceScope).toBeNull();
+    expect(decodeThread({ ...thread, workspaceScope: ["/work/api"] }).workspaceScope).toEqual([
+      "/work/api",
+    ]);
+    expect(() => decodeThread({ ...thread, workspaceScope: [] })).toThrow();
+  });
+
+  it("takes a project-folder launch with or without the folders it is limited to", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchWorkspaceStrategy);
+    expect(decode({ type: "root" })).toEqual({ type: "root" });
+    expect(decode({ type: "root", repositories: [{ path: "/work/api" }] })).toEqual({
+      type: "root",
+      repositories: [{ path: "/work/api" }],
+    });
   });
 });
 

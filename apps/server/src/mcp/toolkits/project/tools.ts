@@ -1,6 +1,7 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
+  type EnvironmentId,
   NonNegativeInt,
   ModelSelection,
   TrimmedNonEmptyString,
@@ -25,6 +26,7 @@ import {
   OrchestratorMcpThreadImportResult,
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -70,7 +72,8 @@ const ProjectListTool = Tool.make("t3_project_list", {
   }),
 })
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 const ProjectReadTool = Tool.make("t3_project_read", {
   ...shared,
   description: "Read one project: workspace and saved scripts.",
@@ -80,7 +83,8 @@ const ProjectReadTool = Tool.make("t3_project_read", {
   }),
 })
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 const ProjectCreateTool = Tool.make("t3_project_create", {
   ...shared,
   description:
@@ -92,7 +96,9 @@ const ProjectCreateTool = Tool.make("t3_project_create", {
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
   dependencies: [...shared.dependencies, ManagedProjectFolders.ManagedProjectFolders],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.host("create projects"));
 const ProjectUpdateTool = Tool.make("t3_project_update", {
   ...shared,
   description: "Update one project's settings. Omitted fields are unchanged.",
@@ -101,7 +107,30 @@ const ProjectUpdateTool = Tool.make("t3_project_update", {
     projectId: ProjectId,
     ...ProjectUpdatePayload.fields,
   }),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "change projects",
+      (params: {
+        readonly projectId: ProjectId;
+        readonly environmentId?: EnvironmentId | undefined;
+        readonly workspaceRoot?: unknown;
+        readonly trackedFolders?: unknown;
+        readonly container?: unknown;
+      }) => ({
+        projects: [params.projectId],
+        environments: [params.environmentId],
+        refused:
+          params.workspaceRoot !== undefined ||
+          params.trackedFolders !== undefined ||
+          params.container !== undefined
+            ? "change a project's container, folder or tracked folders"
+            : undefined,
+      }),
+    ),
+  );
 const ProjectDeleteTool = Tool.make("t3_project_delete", {
   ...shared,
   description: "Delete one project. Nonempty needs `force: true`. Folder on disk stays.",
@@ -115,7 +144,9 @@ const ProjectDeleteTool = Tool.make("t3_project_delete", {
     ProjectCloneTracker.ProjectCloneTracker,
     ManagedProjectFolders.ManagedProjectFolders,
   ],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.host("delete projects"));
 const ProjectCloneTool = Tool.make("t3_project_clone", {
   ...shared,
   description:
@@ -131,7 +162,11 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
   ],
 })
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("clone repositories onto the host"),
+  );
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
@@ -195,7 +230,22 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ],
 })
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "launch threads",
+      (params: {
+        readonly projectId?: ProjectId | undefined;
+        readonly environmentId?: EnvironmentId | undefined;
+        readonly scratch?: boolean | undefined;
+      }) => ({
+        projects: [params.projectId],
+        environments: [params.environmentId],
+        refused: params.scratch === true ? "launch threads in a new Scratch folder" : undefined,
+      }),
+    ),
+  );
 
 const ThreadImportTool = Tool.make("t3_thread_import", {
   ...shared,
@@ -215,7 +265,11 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true)
   // A linked environment's handoff calls this; nothing else is offered it.
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("import threads from another environment"),
+  );
 
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,

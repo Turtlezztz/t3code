@@ -13,6 +13,15 @@ import {
   filterCommandPaletteGroups,
   reduceCommandPaletteUiState,
   resolveAddProjectEntry,
+  createDockerProjectFlow,
+  dockerProjectContainerConfig,
+  dockerProjectDistroOptions,
+  dockerProjectFlowBack,
+  dockerProjectLocation,
+  moveDockerProjectFlow,
+  parseDockerProjectPorts,
+  selectDockerProjectArchitecture,
+  selectDockerProjectDistro,
   createCommandPaletteSearchState,
   reduceCommandPaletteSearchState,
   type CommandPaletteUiState,
@@ -145,6 +154,85 @@ describe("resolveAddProjectEntry", () => {
       kind: "choose-source",
       environmentId: local,
     });
+  });
+});
+
+describe("Docker project flow", () => {
+  const flow = createDockerProjectFlow(EnvironmentId.make("local"));
+
+  it("steps from the details to the location or ports and back, keeping the name", () => {
+    const location = moveDockerProjectFlow(flow, "location", "  My App ");
+    expect(location).toMatchObject({ step: "location", name: "My App" });
+    expect(dockerProjectFlowBack(location)).toMatchObject({ step: "details", name: "My App" });
+    expect(dockerProjectFlowBack(flow)).toBeNull();
+    expect(dockerProjectLocation("/home/me/T3 Projects", "My App")).toBe(
+      "/home/me/T3 Projects/my-app",
+    );
+  });
+
+  it("accepts ports separated by commas or spaces and rejects bad, repeated or too many", () => {
+    expect(parseDockerProjectPorts("")).toEqual({ ok: true, ports: [] });
+    expect(parseDockerProjectPorts(" 3000, 5173 8080,")).toEqual({
+      ok: true,
+      ports: [3000, 5173, 8080],
+    });
+    for (const input of ["0", "65536", "80a", "3.5", "-1", "3000, 3000"]) {
+      expect(parseDockerProjectPorts(input).ok).toBe(false);
+    }
+    const tooMany = Array.from({ length: 33 }, (_, index) => 3000 + index).join(",");
+    expect(parseDockerProjectPorts(tooMany).ok).toBe(false);
+  });
+
+  it("offers experimental distros only when the setting is on, and Arch Linux only on amd64", () => {
+    expect(
+      dockerProjectDistroOptions({
+        experimentalDistros: false,
+        architecture: "native",
+        hostArchitecture: "arm64",
+      }).map((option) => option.distro),
+    ).toEqual(["ubuntu"]);
+    const onArm = dockerProjectDistroOptions({
+      experimentalDistros: true,
+      architecture: "native",
+      hostArchitecture: "arm64",
+    });
+    expect(onArm.map((option) => option.distro)).toEqual([
+      "ubuntu",
+      "debian",
+      "fedora",
+      "archlinux",
+      "alpine",
+    ]);
+    expect(onArm.filter((option) => !option.supportsArchitecture).map((o) => o.distro)).toEqual([
+      "archlinux",
+    ]);
+    expect(onArm.filter((option) => option.experimental)).toHaveLength(4);
+  });
+
+  it("keeps Arch Linux on amd64 whichever of the two is picked", () => {
+    const arch = selectDockerProjectDistro(flow, "archlinux", "arm64");
+    expect(arch).toMatchObject({ distro: "archlinux", architecture: "amd64" });
+    expect(selectDockerProjectDistro(flow, "archlinux", "amd64")).toMatchObject({
+      distro: "archlinux",
+      architecture: "native",
+    });
+    expect(selectDockerProjectArchitecture(arch, "native", "arm64")).toMatchObject({
+      distro: "ubuntu",
+      architecture: "native",
+    });
+    expect(selectDockerProjectArchitecture(arch, "native", "amd64")).toMatchObject({
+      distro: "archlinux",
+    });
+  });
+
+  it("sends the default distro once experimental distros are off, and ports only when set", () => {
+    const fedora = { ...flow, distro: "fedora" as const };
+    expect(
+      dockerProjectContainerConfig({ flow: fedora, experimentalDistros: false, ports: [] }),
+    ).toEqual({ distro: "ubuntu", architecture: "native" });
+    expect(
+      dockerProjectContainerConfig({ flow: fedora, experimentalDistros: true, ports: [3000] }),
+    ).toEqual({ distro: "fedora", architecture: "native", publishedPorts: [3000] });
   });
 });
 

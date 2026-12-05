@@ -1,4 +1,5 @@
 import {
+  type EnvironmentId,
   OrchestratorMcpEnvironmentTarget,
   ScheduledTaskId,
   ScheduledTask,
@@ -25,6 +26,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -64,7 +66,11 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
 })
   .annotate(Tool.Title, "Organize a thread")
   .annotate(Tool.Strict, true)
-  .annotate(Tool.Destructive, true);
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject("organize threads", ContainerCallerFence.threadParams),
+  );
 
 const commandTool = {
   success: OrchestrationV2DispatchCommandResult,
@@ -108,7 +114,15 @@ const QueueTool = Tool.make("t3_queue", {
     queueEntry,
     OrchestrationV2DispatchCommandResult,
   ]),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "change threads' queued messages",
+      ContainerCallerFence.threadParams,
+    ),
+  );
 
 const question = Schema.Struct({
   id: Schema.String,
@@ -145,7 +159,11 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   ]),
 })
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject("answer threads' questions", ContainerCallerFence.threadParams),
+  );
 
 const threadConfiguration = Schema.Struct({
   threadId: ThreadId,
@@ -164,7 +182,12 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject("configure threads", ContainerCallerFence.threadParams),
+  );
 
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
@@ -191,7 +214,22 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
       ),
     }),
   ]),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "move context between threads",
+      (params: {
+        readonly threadId?: ThreadId | undefined;
+        readonly targetThreadId?: ThreadId | undefined;
+        readonly environmentId?: EnvironmentId | undefined;
+      }) => ({
+        threads: [params.threadId, params.targetThreadId],
+        environments: [params.environmentId],
+      }),
+    ),
+  );
 
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
@@ -219,7 +257,8 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
   dependencies: [...commandTool.dependencies, ThreadSearch.ThreadSearch],
 })
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
@@ -241,7 +280,17 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   dependencies: [...commandTool.dependencies, ScheduledTaskService.ScheduledTaskService],
 })
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "run scheduled tasks",
+      (params: {
+        readonly taskId: ScheduledTaskId;
+        readonly environmentId?: EnvironmentId | undefined;
+      }) => ({ scheduledTasks: [params.taskId], environments: [params.environmentId] }),
+    ),
+  );
 
 const SubmitOutputTool = Tool.make("t3_submit_output", {
   ...commandTool,
@@ -254,7 +303,8 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   // It writes only the caller's own run, so a read-only or plan-mode agent can still answer.
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,

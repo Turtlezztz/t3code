@@ -74,6 +74,14 @@ and permission claims match what the protocol can enforce.
   bypass a provider's sandbox or approval rules.
 - **T3 MCP tools.** Inject the thread's authenticated MCP server so agents can reach T3 tools, and
   keep turns working if that server is unreachable.
+- **Docker projects.** An adapter that sets `runsInContainers` must start its agent through
+  `docker exec` when `runtimePolicy.container` is set; the session manager refuses every other
+  adapter before it spawns anything. Ending the Docker CLI leaves the exec running, so each exec
+  carries an id the kill helper ends on close (and Claude's watcher on a server crash). Pass the
+  agent's variables through the Docker CLI's environment, not its argv. A shared session (Codex)
+  gets one per Docker project. Codex's own Linux sandbox needs user namespaces, which Docker's
+  default seccomp profile denies, so in a container the container is the sandbox and only the
+  approval policy still applies. See [Docker projects](./18_docker-projects.md).
 
 ## Model manifest
 

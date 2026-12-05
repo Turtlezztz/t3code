@@ -46,6 +46,7 @@ export function LabsSettingsPanel() {
         <WorkflowSkippedRunsRow />
         <PromptSuggestionsRow />
         <SimlockHostsRow />
+        <DockerExperimentalDistrosRow />
         <FastWorktreeCheckoutRow />
         <ComputerUseRow />
         <AgentFeedbackRow />
@@ -341,6 +342,31 @@ function SimlockHostsRow() {
             updateSettings({ simlockDeviceHostsEnabled: Boolean(checked) })
           }
           aria-label={gt`Simlock device hosts`}
+        />
+      }
+    />
+  );
+}
+
+function DockerExperimentalDistrosRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("docker-experimental-distros")}
+      settingKeys={["dockerExperimentalDistros"]}
+      description={gt`Offer Debian, Fedora, Arch Linux and Alpine for new Docker projects, next to Ubuntu. Their images are less tested and may break.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["dockerExperimentalDistros"]}
+          checked={settings.dockerExperimentalDistros}
+          onCheckedChange={(checked) =>
+            updateSettings({ dockerExperimentalDistros: Boolean(checked) })
+          }
+          aria-label={gt`Experimental Docker distros`}
         />
       }
     />

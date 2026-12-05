@@ -22,6 +22,14 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { SourceControlProcessInput } from "@t3tools/source-control-core/server/SourceControlHost";
 
+import { ContainerPaths } from "../container/ContainerPaths.ts";
+import {
+  HOST_GIT_CONFIG_READ_ARGS,
+  HOST_GIT_FIXED_CONFIG,
+  hostGitArgs,
+  hostGitConfigOverrides,
+  parseScopedConfig,
+} from "../container/hostGitHardening.ts";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
@@ -232,6 +240,7 @@ const canRetryFullFsync = (stderr: string) =>
 export const make = Effect.gen(function* () {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const hostPlatform = yield* HostProcess.Platform;
+  const containerPaths = yield* ContainerPaths;
   const vcsProcesses = yield* Semaphore.make(VCS_PROCESS_CONCURRENCY);
   const nonGitProcesses = yield* Semaphore.make(NON_GIT_PROCESS_CONCURRENCY);
   const backgroundProcesses = yield* Semaphore.make(NON_GIT_PROCESS_CONCURRENCY - 1);
@@ -245,30 +254,82 @@ export const make = Effect.gen(function* () {
     return semaphore.withPermits(1);
   };
 
+  /** `hardening`: the config a Docker project's path runs Git with. */
+  const processEnv = (
+    input: VcsProcessInput,
+    hardening: ReadonlyArray<readonly [string, string]> | null,
+  ) => {
+    const env: NodeJS.ProcessEnv = {
+      ...(input.command === "git" ? unsetInheritedRepositoryEnv(process.env, hostPlatform) : {}),
+      // Failures are read by English patterns; without LANG, macOS Git follows the system language.
+      // LANGUAGE leaves LC_CTYPE, which hooks inherit, alone.
+      ...(input.command === "git" ? { LANGUAGE: "C" } : {}),
+      ...input.env,
+      ...serverGitConfigEnv({ ...process.env, ...input.env }, hostPlatform),
+    };
+    for (const [key, value] of hardening ?? []) {
+      Object.assign(env, gitConfigEnv({ ...process.env, ...env }, key, value, hostPlatform));
+    }
+    return env;
+  };
+
+  /** For Git in a Docker project's paths: the overrides for what the repository's config would run. */
+  const hostGitHardening = Effect.fn("VcsProcess.hostGitHardening")(function* (
+    input: VcsProcessInput,
+    baseError: VcsProcessErrorContext,
+  ) {
+    const readInput: VcsProcessInput = {
+      ...input,
+      args: ["-C", input.cwd, ...HOST_GIT_CONFIG_READ_ARGS],
+      // `git config` alone reads only the file `GIT_CONFIG` names.
+      env: { ...input.env, GIT_CONFIG: undefined },
+    };
+    const read = yield* processRunner
+      .run({
+        command: "git",
+        args: readInput.args,
+        cwd: input.cwd,
+        ...(input.spawnCwd !== undefined ? { spawnCwd: input.spawnCwd } : {}),
+        env: processEnv(readInput, HOST_GIT_FIXED_CONFIG),
+        timeout: 15_000,
+        maxOutputBytes: DEFAULT_MAX_OUTPUT_BYTES,
+        outputMode: "error",
+        timeoutBehavior: "error",
+      })
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "ProcessSpawnError"
+            ? VcsProcessSpawnError.fromProcessSpawnError(baseError, error)
+            : new VcsProcessOutputReadError({ ...baseError, stream: "stdout", cause: error }),
+        ),
+      );
+    // Git exits 1 when no key matches.
+    if (read.code !== 0 && !(read.code === 1 && read.stdout === "")) {
+      return yield* VcsProcessExitError.fromProcessExit(
+        baseError,
+        { exitCode: read.code ?? -1, stderr: read.stderr, stderrTruncated: read.stderrTruncated },
+        "command-failed",
+      );
+    }
+    return [...HOST_GIT_FIXED_CONFIG, ...hostGitConfigOverrides(parseScopedConfig(read.stdout))];
+  });
+
   const spawn = Effect.fn("VcsProcess.spawn")(function* (
     input: VcsProcessInput,
     baseError: VcsProcessErrorContext,
+    hardening: ReadonlyArray<readonly [string, string]> | null,
   ) {
     let failedExit = false;
     const execution = processRunner
       .run({
         command: input.command,
-        args: input.args,
+        args: hardening === null ? input.args : hostGitArgs(input.args),
         cwd: input.cwd,
         ...(input.spawnCwd !== undefined ? { spawnCwd: input.spawnCwd } : {}),
         ...(input.stdin !== undefined ? { stdin: input.stdin } : {}),
         ...(input.onStdoutChunk !== undefined ? { onStdoutChunk: input.onStdoutChunk } : {}),
         ...(input.onSpawn !== undefined ? { onSpawn: input.onSpawn } : {}),
-        env: {
-          ...(input.command === "git"
-            ? unsetInheritedRepositoryEnv(process.env, hostPlatform)
-            : {}),
-          // Failures are read by English patterns; without LANG, macOS Git follows the system language.
-          // LANGUAGE leaves LC_CTYPE, which hooks inherit, alone.
-          ...(input.command === "git" ? { LANGUAGE: "C" } : {}),
-          ...input.env,
-          ...serverGitConfigEnv({ ...process.env, ...input.env }, hostPlatform),
-        },
+        env: processEnv(input, hardening),
         timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxOutputBytes: input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
         outputMode: input.outputMode ?? "truncate",
@@ -333,7 +394,11 @@ export const make = Effect.gen(function* () {
       argumentCount: input.args.length,
     };
 
-    let result = yield* spawn(input, baseError);
+    const hardening =
+      input.command === "git" && (yield* containerPaths.ownsPath(input.cwd))
+        ? yield* hostGitHardening(input, baseError)
+        : null;
+    let result = yield* spawn(input, baseError, hardening);
 
     if (
       hostPlatform === "darwin" &&
@@ -353,6 +418,7 @@ export const make = Effect.gen(function* () {
           ),
         },
         baseError,
+        hardening,
       );
     }
 

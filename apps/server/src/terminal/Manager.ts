@@ -43,6 +43,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderInstanceId,
+  type ProjectContainerError,
 } from "@t3tools/contracts";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -52,6 +53,11 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution, mergePathEntries } from "@t3tools/shared/shell";
 
 import { acpRegistryManagedBinaryDirectories } from "@t3tools/provider-acp-registry/server";
+import {
+  containerExecCommand,
+  containerKillCommand,
+  type ContainerExecTarget,
+} from "@t3tools/provider-core/server/ContainerExec";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -77,6 +83,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
+import * as ProjectContainers from "../container/ProjectContainers.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { makeClaudeEnvironment } from "../provider/Drivers/ClaudeHome.ts";
@@ -114,6 +121,7 @@ const DEFAULT_PERSIST_DEBOUNCE_MS = 250;
 const DEFAULT_SUBPROCESS_POLL_INTERVAL_MS = 1_000;
 const MAX_SUBPROCESS_POLL_INTERVAL_MS = 60_000;
 const SHELL_PREPARATION_TIMEOUT = "15 seconds";
+const CONTAINER_KILL_TIMEOUT = "10 seconds";
 // A short per-candidate limit bounds the fallback search across the finite candidate list.
 const SHELL_LOOKUP_TIMEOUT = "2 seconds";
 // `ps` and WMI can take seconds on a loaded host and their tables are still
@@ -154,7 +162,7 @@ class TerminalSubprocessCheckError extends Schema.TaggedError<TerminalSubprocess
   "TerminalSubprocessCheckError",
   {
     cause: Schema.optional(Schema.Defect()),
-    command: Schema.Literals(["powershell", "ps", "resource-monitor"]),
+    command: Schema.Literals(["powershell", "ps", "resource-monitor", "docker"]),
     exitCode: Schema.optional(Schema.NullOr(Schema.Number)),
     timedOut: Schema.optional(Schema.Boolean),
     stdoutTruncated: Schema.optional(Schema.Boolean),
@@ -344,6 +352,13 @@ interface TerminalSessionState {
   runtimeEnv: Record<string, string> | null;
   stopOnSettle: boolean;
   startupError: string | null;
+  /** Set while the shell runs inside a Docker project's container. */
+  container: ContainerTerminal | null;
+}
+
+interface ContainerTerminal {
+  readonly target: ContainerExecTarget;
+  readonly execId: string;
 }
 
 interface TerminalGrid {
@@ -1801,6 +1816,163 @@ function normalizedRuntimeEnv(
   return Object.fromEntries(entries.toSorted(([left], [right]) => left.localeCompare(right)));
 }
 
+// The image decides which shells exist; the experimental distros may lack bash.
+export const CONTAINER_LOGIN_SHELL_SCRIPT =
+  "command -v bash >/dev/null 2>&1 && exec bash -l || exec sh -l";
+const CONTAINER_TERMINAL_EXEC_ID_PREFIX = "t3-terminal-";
+// Host paths and host shell choices mean nothing inside; the container's own home wins.
+const CONTAINER_TERMINAL_ENV_DROPPED = new Set([
+  "HOME",
+  "PATH",
+  "SHELL",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "T3CODE_TERMINAL_SHELL",
+]);
+
+/**
+ * Only what a terminal needs; nothing of the host's environment crosses into the container. The
+ * terminal's own variables, which can carry a provider instance's keys, go in `secretEnv`: through
+ * the Docker CLI's environment, not its argv, which every user of the host can list.
+ */
+export function containerTerminalEnv(
+  runtimeEnv: Record<string, string> | null | undefined,
+  threadId: string,
+  home: string,
+): { readonly env: Record<string, string>; readonly secretEnv: Record<string, string> } {
+  const secretEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(runtimeEnv ?? {})) {
+    if (CONTAINER_TERMINAL_ENV_DROPPED.has(key.toUpperCase())) continue;
+    if (key === PortScanner.AGENT_THREAD_ENV) continue;
+    secretEnv[key] = expandHomeVariable(key, value, home);
+  }
+  const fixed: Record<string, string> = {
+    TERM: "xterm-256color",
+    COLORTERM: "truecolor",
+    TERM_PROGRAM: "t3code",
+    TERM_PROGRAM_VERSION: packageJson.version,
+    // Every glibc and musl image has it; the host's own locale is often not installed.
+    LANG: "C.UTF-8",
+  };
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(fixed)) {
+    if (!(key in secretEnv)) env[key] = value;
+  }
+  env[PortScanner.AGENT_THREAD_ENV] = threadId;
+  return { env, secretEnv };
+}
+
+const DOCKER_CLIENT_ENV_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "SSH_AUTH_SOCK",
+  "XDG_CONFIG_HOME",
+  "XDG_RUNTIME_DIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+]);
+
+/** What the Docker CLI itself reads from the host: its config, context, socket and proxies. */
+function dockerClientEnv(hostEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(hostEnv)) {
+    const upper = key.toUpperCase();
+    if (DOCKER_CLIENT_ENV_NAMES.has(upper) || upper.startsWith("DOCKER_")) env[key] = value;
+  }
+  return env;
+}
+
+function containerTerminalLaunch(
+  target: ContainerExecTarget,
+  input: {
+    readonly cwd: string;
+    readonly execId: string;
+    readonly threadId: string;
+    readonly runtimeEnv: Record<string, string> | null;
+  },
+) {
+  const { env, secretEnv } = containerTerminalEnv(input.runtimeEnv, input.threadId, target.home);
+  return containerExecCommand(target, {
+    command: "sh",
+    args: ["-c", CONTAINER_LOGIN_SHELL_SCRIPT],
+    cwd: input.cwd,
+    env,
+    secretEnv,
+    tty: true,
+    execId: input.execId,
+  });
+}
+
+interface ContainerProcessEntry {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly name: string;
+  readonly foregroundProcessGroup: number | null;
+}
+
+// A process's environment is the one place its exec id is recorded. Only its own user may read
+// it (Docker grants no CAP_SYS_PTRACE), as every terminal runs. `grep -l` reads them all at once.
+const CONTAINER_PROCESS_TABLE_SCRIPT = [
+  `for f in $(grep -l 'T3CODE_EXEC_ID=${CONTAINER_TERMINAL_EXEC_ID_PREFIX}' /proc/[0-9]*/environ 2>/dev/null); do`,
+  "  d=${f%/environ}",
+  `  id=$(tr '\\0' '\\n' < "$f" 2>/dev/null | grep '^T3CODE_EXEC_ID=') || continue`,
+  '  read -r stat < "$d/stat" 2>/dev/null || continue',
+  '  printf \'%s %s\\n\' "${id#T3CODE_EXEC_ID=}" "$stat"',
+  "done",
+].join("\n");
+
+/** Lines of `<exec id> <contents of /proc/<pid>/stat>`, grouped by exec id. */
+export function parseContainerProcessTable(
+  stdout: string,
+): ReadonlyMap<string, ReadonlyArray<ContainerProcessEntry>> {
+  const byExecId = new Map<string, ContainerProcessEntry[]>();
+  for (const line of stdout.split("\n")) {
+    const match = /^(\S+) (\d+) \((.*)\) (.*)$/s.exec(line.trim());
+    if (!match) continue;
+    const [, execId = "", pidRaw, name = "", rest = ""] = match;
+    const fields = rest.split(" ");
+    const pid = Number(pidRaw);
+    const ppid = Number(fields[1]);
+    const tpgid = Number(fields[5]);
+    if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+    const entries = byExecId.get(execId) ?? [];
+    entries.push({
+      pid,
+      ppid,
+      name,
+      foregroundProcessGroup: Number.isInteger(tpgid) && tpgid > 0 ? tpgid : null,
+    });
+    byExecId.set(execId, entries);
+  }
+  return byExecId;
+}
+
+/** The exec's root is the process `docker exec` started: its parent lies outside the container. */
+export function containerSubprocessInspectResult(
+  entries: ReadonlyArray<ContainerProcessEntry> | undefined,
+): TerminalSubprocessInspectResult {
+  const pids = new Set((entries ?? []).map((entry) => entry.pid));
+  const root =
+    entries?.find((entry) => entry.ppid === 0) ?? entries?.find((entry) => !pids.has(entry.ppid));
+  if (entries === undefined || root === undefined) {
+    return { hasRunningSubprocess: false, childCommand: null, processIds: [] };
+  }
+  const table = processTableSnapshotFromProcesses(entries);
+  // Container process ids mean nothing on the host, so none are reported for port discovery.
+  return {
+    ...deriveSubprocessInspectResult(table, root.pid, "sh", "linux", root.foregroundProcessGroup),
+    processIds: [],
+  };
+}
+
 interface TerminalManagerOptions {
   logsDir: string;
   historyLineLimit?: number;
@@ -1836,6 +2008,10 @@ interface TerminalManagerOptions {
     Record<string, string>,
     TerminalProviderInstanceNotFoundError | TerminalProviderEnvironmentError
   >;
+  /** The container a terminal in `cwd` runs in, started first when needed. Default: none. */
+  resolveContainer?: (
+    cwd: string,
+  ) => Effect.Effect<Option.Option<ContainerExecTarget>, ProjectContainerError>;
 }
 
 export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
@@ -1889,6 +2065,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const projectContainers = yield* ProjectContainers.ProjectContainers;
   const path = yield* Path.Path;
   const resolveProviderInstanceEnvironment = Effect.fn(
     "terminal.resolveProviderInstanceEnvironment",
@@ -1914,6 +2091,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
     registerTerminalProcesses: portDiscovery.registerTerminalProcesses,
     unregisterTerminal: portDiscovery.unregisterTerminal,
     resolveProviderInstanceEnvironment,
+    resolveContainer: projectContainers.ensureForPath,
   });
 });
 
@@ -2086,6 +2264,102 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             queryElapsedMs,
           }),
         );
+  const containerProcessTable = (target: ContainerExecTarget, timeout: Duration.Input) =>
+    processRunner
+      .run({
+        command: target.dockerPath,
+        args: [
+          "exec",
+          "--user",
+          target.user,
+          target.containerName,
+          "sh",
+          "-c",
+          CONTAINER_PROCESS_TABLE_SCRIPT,
+        ],
+        timeout,
+        maxOutputBytes: 524_288,
+        outputMode: "truncate",
+        timeoutBehavior: "timedOutResult",
+      })
+      .pipe(
+        Effect.mapError((cause) => new TerminalSubprocessCheckError({ cause, command: "docker" })),
+        Effect.flatMap((result) =>
+          result.code !== 0 || result.timedOut || result.stdoutTruncated
+            ? Effect.fail(
+                new TerminalSubprocessCheckError({
+                  command: "docker",
+                  exitCode: result.code,
+                  timedOut: result.timedOut,
+                  stdoutTruncated: result.stdoutTruncated,
+                }),
+              )
+            : Effect.succeed(parseContainerProcessTable(result.stdout)),
+        ),
+      );
+  // Host terminals share one host process table; each container is asked once for its own.
+  const acquireSessionInspector = Effect.fnUntraced(function* (
+    fallbackTimeout: Duration.Input,
+    sessions: ReadonlyArray<TerminalSessionState>,
+  ) {
+    const host = sessions.some((session) => session.container === null)
+      ? yield* acquireSubprocessInspector(fallbackTimeout)
+      : undefined;
+    const targets = new Map<string, ContainerExecTarget>();
+    for (const session of sessions) {
+      if (session.container !== null) {
+        targets.set(session.container.target.containerName, session.container.target);
+      }
+    }
+    const tables = new Map(
+      yield* Effect.forEach(
+        [...targets.values()],
+        (target) =>
+          containerProcessTable(target, fallbackTimeout).pipe(
+            Effect.result,
+            Effect.timed,
+            Effect.map(
+              ([elapsed, table]) =>
+                [target.containerName, { table, elapsedMs: Duration.toMillis(elapsed) }] as const,
+            ),
+          ),
+        { concurrency: "unbounded" },
+      ),
+    );
+    const inspect = (
+      session: TerminalSessionState & { pid: number },
+    ): Effect.Effect<TerminalSubprocessInspectResult, TerminalSubprocessCheckError> => {
+      const container = session.container;
+      if (container === null) {
+        if (host === undefined)
+          return Effect.fail(new TerminalSubprocessCheckError({ command: "ps" }));
+        return Result.isFailure(host.inspector)
+          ? Effect.fail(host.inspector.failure)
+          : host.inspector.success(session.pid, session.shell);
+      }
+      const entry = tables.get(container.target.containerName);
+      if (entry === undefined) {
+        return Effect.fail(new TerminalSubprocessCheckError({ command: "docker" }));
+      }
+      return Result.isFailure(entry.table)
+        ? Effect.fail(entry.table.failure)
+        : Effect.succeed(
+            containerSubprocessInspectResult(entry.table.success.get(container.execId)),
+          );
+    };
+    return {
+      inspect,
+      hostFailure:
+        host !== undefined && Result.isFailure(host.inspector) ? host.inspector.failure : undefined,
+      snapshotSucceeded:
+        (host?.snapshotSucceeded ?? true) &&
+        [...tables.values()].every((entry) => Result.isSuccess(entry.table)),
+      queryElapsedMs: Math.max(
+        host?.queryElapsedMs ?? 0,
+        ...[...tables.values()].map((entry) => entry.elapsedMs),
+      ),
+    };
+  });
   const subprocessPollIntervalMs =
     options.subprocessPollIntervalMs ?? DEFAULT_SUBPROCESS_POLL_INTERVAL_MS;
   const processKillGraceMs = options.processKillGraceMs ?? DEFAULT_PROCESS_KILL_GRACE_MS;
@@ -2405,11 +2679,43 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     });
   });
 
+  // Ending the Docker CLI leaves its exec running inside the container.
+  const containerProcesses = new WeakMap<PtyAdapter.PtyProcess, ContainerTerminal>();
+  const killContainerExec = Effect.fn("terminal.killContainerExec")(function* (
+    process: PtyAdapter.PtyProcess,
+    threadId: string,
+    terminalId: string,
+  ) {
+    const container = containerProcesses.get(process);
+    if (container === undefined) return;
+    containerProcesses.delete(process);
+    const kill = containerKillCommand(container.target, container.execId);
+    const result = yield* processRunner
+      .run({
+        command: kill.command,
+        args: kill.args,
+        timeout: CONTAINER_KILL_TIMEOUT,
+        timeoutBehavior: "timedOutResult",
+      })
+      .pipe(Effect.result);
+    if (Result.isFailure(result) || result.success.code !== 0 || result.success.timedOut) {
+      yield* Effect.logWarning("failed to end terminal processes inside its container", {
+        threadId,
+        terminalId,
+        container: container.target.containerName,
+        ...(Result.isFailure(result)
+          ? { cause: result.failure }
+          : { exitCode: result.success.code, timedOut: result.success.timedOut }),
+      });
+    }
+  });
+
   const runKillEscalation = Effect.fn("terminal.runKillEscalation")(function* (
     process: PtyAdapter.PtyProcess,
     threadId: string,
     terminalId: string,
   ) {
+    yield* killContainerExec(process, threadId, terminalId);
     // Subscribe before SIGTERM to catch immediate exits; Effect.ensuring releases even on interruption, unlike JS finally.
     const exited = Deferred.makeUnsafe<void>();
     const unsubscribeExit = process.onExit(() => {
@@ -2928,6 +3234,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }
 
       yield* clearKillFiber(action.process);
+      if (action.process !== null && containerProcesses.has(action.process)) {
+        // Jobs the shell left behind would otherwise outlive it with nobody to end them.
+        yield* killContainerExec(action.process, action.threadId, action.terminalId).pipe(
+          Effect.forkIn(workerScope),
+        );
+      }
       yield* unregisterTerminal({
         threadId: action.threadId,
         terminalId: action.terminalId,
@@ -3083,6 +3395,85 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
   });
 
+  const spawnOnHost = Effect.fn("terminal.spawnOnHost")(function* (session: TerminalSessionState) {
+    const shellCandidates = yield* resolveShellCandidates(
+      shellResolver,
+      platform,
+      baseEnv,
+      session.runtimeEnv?.T3CODE_TERMINAL_SHELL ?? baseEnv.T3CODE_TERMINAL_SHELL,
+    ).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem), withShellPreparationTimeout);
+    const terminalEnv = createTerminalSpawnEnv(
+      baseEnv,
+      session.runtimeEnv,
+      platform,
+      yield* HostProcess.HomeDirectory,
+      session.threadId,
+    );
+    // Append managed install directories so agent commands resolve without shadowing user/system tools.
+    if (
+      options.managedBinaryCacheDir !== undefined &&
+      options.managedBinaryToolsDir !== undefined
+    ) {
+      const managedDirectories = yield* acpRegistryManagedBinaryDirectories({
+        cacheDir: options.managedBinaryCacheDir,
+        toolsDir: options.managedBinaryToolsDir,
+        platform,
+        architecture,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        withShellPreparationTimeout,
+        Effect.catchTags({ TimeoutError: () => Effect.succeed([]) }),
+      );
+      if (managedDirectories.length > 0) {
+        const delimiter = platform === "win32" ? ";" : ":";
+        const pathKey =
+          platform === "win32"
+            ? (Object.keys(terminalEnv).find((candidate) => candidate.toLowerCase() === "path") ??
+              "PATH")
+            : "PATH";
+        const merged = mergePathEntries(
+          terminalEnv[pathKey],
+          managedDirectories.join(delimiter),
+          platform,
+        );
+        if (merged !== undefined) {
+          terminalEnv[pathKey] = merged;
+        }
+      }
+    }
+    return yield* trySpawn(shellCandidates, terminalEnv, session);
+  });
+
+  const spawnInContainer = Effect.fn("terminal.spawnInContainer")(function* (
+    session: TerminalSessionState,
+    target: ContainerExecTarget,
+  ) {
+    const execId = `${CONTAINER_TERMINAL_EXEC_ID_PREFIX}${NodeCrypto.randomUUID()}`;
+    const launch = containerTerminalLaunch(target, {
+      cwd: session.cwd,
+      execId,
+      threadId: session.threadId,
+      runtimeEnv: session.runtimeEnv,
+    });
+    const process = yield* options.ptyAdapter.spawn({
+      shell: launch.command,
+      args: [...launch.args],
+      cwd: session.cwd,
+      cols: session.cols,
+      rows: session.rows,
+      // Only the Docker CLI sees this; the shell inside gets just what the launch names.
+      env: { ...dockerClientEnv(baseEnv), ...launch.env },
+    });
+    containerProcesses.set(process, { target, execId });
+    session.container = { target, execId };
+    return {
+      process,
+      shell: "sh",
+      shellLabel: `docker exec ${target.containerName} sh -c '${CONTAINER_LOGIN_SHELL_SCRIPT}'`,
+    };
+  });
+
   const startSession = Effect.fn("terminal.startSession")(function* (
     session: TerminalSessionState,
     input: TerminalStartInput,
@@ -3101,6 +3492,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.status = "starting";
       session.startupError = null;
       session.shell = null;
+      session.container = null;
       session.cwd = input.cwd;
       session.worktreePath = input.worktreePath ?? null;
       session.cols = input.cols;
@@ -3123,57 +3515,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       increment(terminalSessionsTotal, { lifecycle: eventType }).pipe(
         Effect.andThen(
           Effect.gen(function* () {
-            const shellCandidates = yield* resolveShellCandidates(
-              shellResolver,
-              platform,
-              baseEnv,
-              session.runtimeEnv?.T3CODE_TERMINAL_SHELL ?? baseEnv.T3CODE_TERMINAL_SHELL,
-            ).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              withShellPreparationTimeout,
-            );
-            const terminalEnv = createTerminalSpawnEnv(
-              baseEnv,
-              session.runtimeEnv,
-              platform,
-              yield* HostProcess.HomeDirectory,
-              session.threadId,
-            );
-            // Append managed install directories so agent commands resolve without shadowing user/system tools.
-            if (
-              options.managedBinaryCacheDir !== undefined &&
-              options.managedBinaryToolsDir !== undefined
-            ) {
-              const managedDirectories = yield* acpRegistryManagedBinaryDirectories({
-                cacheDir: options.managedBinaryCacheDir,
-                toolsDir: options.managedBinaryToolsDir,
-                platform,
-                architecture,
-              }).pipe(
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
-                withShellPreparationTimeout,
-                Effect.catchTags({ TimeoutError: () => Effect.succeed([]) }),
-              );
-              if (managedDirectories.length > 0) {
-                const delimiter = platform === "win32" ? ";" : ":";
-                const pathKey =
-                  platform === "win32"
-                    ? (Object.keys(terminalEnv).find(
-                        (candidate) => candidate.toLowerCase() === "path",
-                      ) ?? "PATH")
-                    : "PATH";
-                const merged = mergePathEntries(
-                  terminalEnv[pathKey],
-                  managedDirectories.join(delimiter),
-                  platform,
-                );
-                if (merged !== undefined) {
-                  terminalEnv[pathKey] = merged;
-                }
-              }
-            }
-            const spawnResult = yield* trySpawn(shellCandidates, terminalEnv, session);
+            const container =
+              options.resolveContainer === undefined
+                ? Option.none<ContainerExecTarget>()
+                : yield* options.resolveContainer(input.cwd);
+            const spawnResult = Option.isSome(container)
+              ? yield* spawnInContainer(session, container.value)
+              : yield* spawnOnHost(session);
             ptyProcess = spawnResult.process;
             startedShell = spawnResult.shellLabel;
 
@@ -3234,6 +3582,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
       yield* modifyManagerState((state) => {
         cleanupProcessHandles(session);
+        session.container = null;
         session.status = "error";
         session.startupError = message;
         session.pid = null;
@@ -3356,18 +3705,21 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
     skippedQuietTicks = 0;
 
-    const { inspector, snapshotSucceeded, queryElapsedMs } = yield* acquireSubprocessInspector(
-      PROCESS_TABLE_QUERY_TIMEOUT,
-    );
-    if (Result.isFailure(inspector)) {
+    const { inspect, hostFailure, snapshotSucceeded, queryElapsedMs } =
+      yield* acquireSessionInspector(
+        PROCESS_TABLE_QUERY_TIMEOUT,
+        runningSessions.map(({ session }) => session),
+      );
+    if (hostFailure !== undefined) {
       yield* Effect.logWarning("failed to snapshot processes for terminal subprocess polling", {
-        reason: inspector.failure,
+        reason: hostFailure,
       });
       quietSessions = new WeakMap();
-      return { snapshotSucceeded: false, queryElapsedMs };
+      if (runningSessions.every(({ session }) => session.container === null)) {
+        return { snapshotSucceeded: false, queryElapsedMs };
+      }
     }
 
-    const subprocessInspector = inspector.success;
     const checkSubprocessActivity = Effect.fn("terminal.checkSubprocessActivity")(function* (
       candidate: (typeof runningSessions)[number],
     ) {
@@ -3375,7 +3727,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       let mark = candidate.mark;
       const previous = quietSessions.get(session);
       quietSessions.delete(session);
-      const inspectResult = yield* subprocessInspector(terminalPid, session.shell).pipe(
+      const inspectResult = yield* inspect(session).pipe(
         Effect.asSome,
         Effect.catch((reason) =>
           Effect.logWarning("failed to check terminal subprocess activity", {
@@ -3397,11 +3749,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }
 
       const next = inspectResult.value;
-      yield* registerTerminalProcesses({
-        threadId: session.threadId,
-        terminalId: session.terminalId,
-        processIds: next.processIds,
-      });
+      if (session.container === null) {
+        yield* registerTerminalProcesses({
+          threadId: session.threadId,
+          terminalId: session.terminalId,
+          processIds: next.processIds,
+        });
+      }
       const nextChildLabel = next.hasRunningSubprocess ? next.childCommand : null;
       const event = yield* modifyManagerState((state) => {
         const liveSession: Option.Option<TerminalSessionState> = Option.fromNullishOr(
@@ -3466,10 +3820,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }
     });
 
-    yield* Effect.forEach(runningSessions, checkSubprocessActivity, {
-      concurrency: "unbounded",
-      discard: true,
-    });
+    yield* Effect.forEach(
+      hostFailure === undefined
+        ? runningSessions
+        : runningSessions.filter(({ session }) => session.container !== null),
+      checkSubprocessActivity,
+      { concurrency: "unbounded", discard: true },
+    );
 
     return { snapshotSucceeded, queryElapsedMs };
   });
@@ -3602,6 +3959,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         runtimeEnv: normalizedRuntimeEnv(input.env),
         stopOnSettle: input.stopOnSettle ?? false,
         startupError: null,
+        container: null,
       };
 
       const createdSession = session;
@@ -4328,14 +4686,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           running.map((session) => [session.terminalId, terminalActivityMark(session)]),
         );
         // Inspect now so commands started after the last poll still protect their terminals.
-        const { inspector: inspectorResult } = yield* acquireSubprocessInspector(
+        const { inspect, hostFailure } = yield* acquireSessionInspector(
           platform === "win32" ? CLOSE_IDLE_QUERY_TIMEOUT.win32 : CLOSE_IDLE_QUERY_TIMEOUT.posix,
+          running,
         );
-        const inspector = yield* Effect.fromResult(inspectorResult);
+        if (hostFailure !== undefined) return yield* hostFailure;
         yield* Effect.forEach(
           running,
           (session) =>
-            inspector(session.pid, session.shell).pipe(
+            inspect(session).pipe(
               Effect.flatMap((result) =>
                 result.hasRunningSubprocess ||
                 terminalActivityMark(session) !== marks.get(session.terminalId)
@@ -4381,17 +4740,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         session.status === "running" && Number.isInteger(session.pid) && !session.stopOnSettle,
     );
     if (running.length === 0) return false;
-    const { inspector } = yield* acquireSubprocessInspector(
+    const { inspect } = yield* acquireSessionInspector(
       platform === "win32" ? CLOSE_IDLE_QUERY_TIMEOUT.win32 : CLOSE_IDLE_QUERY_TIMEOUT.posix,
+      running,
     );
     // A failed process query falls back to the last poll's answer.
     const isActive = (session: (typeof running)[number]) =>
-      Result.isFailure(inspector)
-        ? Effect.succeed(session.hasRunningSubprocess)
-        : inspector.success(session.pid, session.shell).pipe(
-            Effect.map((result) => result.hasRunningSubprocess),
-            Effect.orElseSucceed(() => session.hasRunningSubprocess),
-          );
+      inspect(session).pipe(
+        Effect.map((result) => result.hasRunningSubprocess),
+        Effect.orElseSucceed(() => session.hasRunningSubprocess),
+      );
     return Option.isSome(yield* Effect.findFirst(running, isActive));
   });
 

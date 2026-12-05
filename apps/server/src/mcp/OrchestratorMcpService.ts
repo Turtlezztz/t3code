@@ -3516,6 +3516,10 @@ const make = Effect.gen(function* () {
                   interactionMode,
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
+                  // Siblings share the parent's workspace, scope included.
+                  ...(parent.thread.workspaceScope == null
+                    ? {}
+                    : { workspaceScope: parent.thread.workspaceScope }),
                   ...(parent.thread.toolOverrides === undefined
                     ? {}
                     : { toolOverrides: parent.thread.toolOverrides }),

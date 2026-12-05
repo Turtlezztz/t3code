@@ -17,6 +17,7 @@ import {
   type OrchestrationV2CreationSource,
   type PlanId,
   type ProjectId,
+  type ProjectContainerConfig,
   type ProjectIconOverride,
   type ProjectScript,
   type ProjectTrackedFolder,
@@ -68,6 +69,8 @@ export interface CreateProjectInput extends CommandMetadata {
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  /** Makes it a Docker project; omit or null for a host project. */
+  readonly container?: ProjectContainerConfig | null;
 }
 
 export interface UpdateProjectInput extends CommandMetadata {
@@ -85,6 +88,8 @@ export interface UpdateProjectInput extends CommandMetadata {
   /** Added to, and removed by path from, the list as the server has it. */
   readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
   readonly untrackFolders?: ReadonlyArray<string>;
+  /** Replaces the container settings; null turns it back into a host project. */
+  readonly container?: ProjectContainerConfig | null;
   readonly pinned?: boolean;
   readonly archived?: boolean;
 }
@@ -185,6 +190,8 @@ interface StartThreadBootstrap {
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
+    /** Tracked folders a project-folder thread is limited to, the first its cwd; absent: all. */
+    readonly workspaceScope?: ReadonlyArray<string>;
   };
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
@@ -446,6 +453,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly defaultModelSelection?: ModelSelection | null;
         readonly scripts?: ReadonlyArray<ProjectScript>;
         readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+        readonly container?: ProjectContainerConfig | null;
       }
     | {
         readonly type: "project.update";
@@ -458,6 +466,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly untrackFolders?: ReadonlyArray<string>;
+        readonly container?: ProjectContainerConfig | null;
       }
     | {
         readonly type: "project.delete";
@@ -486,6 +495,7 @@ export const createProject = Effect.fn("EnvironmentCommands.createProject")(func
       : { defaultModelSelection: input.defaultModelSelection }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
     ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
+    ...(input.container === undefined ? {} : { container: input.container }),
   });
 });
 
@@ -511,6 +521,7 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
     ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
     ...(input.trackFolders === undefined ? {} : { trackFolders: input.trackFolders }),
     ...(input.untrackFolders === undefined ? {} : { untrackFolders: input.untrackFolders }),
+    ...(input.container === undefined ? {} : { container: input.container }),
     ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     ...(input.archived === undefined ? {} : { archived: input.archived }),
   });
@@ -863,6 +874,9 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
               ...(bootstrap?.branch === null || bootstrap?.branch === undefined
                 ? {}
                 : { branch: bootstrap.branch }),
+              ...(bootstrap?.workspaceScope === undefined || bootstrap.workspaceScope.length === 0
+                ? {}
+                : { repositories: bootstrap.workspaceScope.map((path) => ({ path })) }),
             };
     const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId,

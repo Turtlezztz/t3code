@@ -68,8 +68,12 @@ import {
   ChartNoAxesColumnIcon,
   CheckIcon,
   ChevronRightIcon,
+  ContainerIcon,
   CornerLeftUpIcon,
+  CpuIcon,
+  EthernetPortIcon,
   FileSearchIcon,
+  FlaskConicalIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
@@ -127,6 +131,7 @@ import { configuredHostedAppUrl } from "../hostedPairing";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
+import { projectContainerEnvironment } from "../state/projectContainers";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
@@ -232,6 +237,17 @@ import {
   resolveAddProjectEntry,
   type AddProjectCloneFlow,
   type AddProjectEnvironmentOption,
+  createDockerProjectFlow,
+  dockerProjectContainerConfig,
+  dockerProjectDistroOptions,
+  dockerProjectFlowBack,
+  dockerProjectLocation,
+  type DockerProjectFlow,
+  effectiveDockerProjectDistro,
+  moveDockerProjectFlow,
+  parseDockerProjectPorts,
+  selectDockerProjectArchitecture,
+  selectDockerProjectDistro,
   buildPaletteRemoteSourceReadiness,
   errorMessage,
   getEnvironmentBrowsePlatform,
@@ -252,7 +268,13 @@ import {
   buildProjectSearchItems,
 } from "./CommandPaletteProjectItems";
 import {
+  isEmulatedProjectContainerArchitecture,
+  projectContainerArchitectureLabel,
+  projectContainerDistroLabel,
+} from "./projectContainer/projectContainerLabels";
+import {
   CommandPaletteSubmitButton,
+  DockerProjectSummary,
   NewProjectPublishHostPicker,
   NewProjectSummary,
   RemoteRepositorySummary,
@@ -514,6 +536,9 @@ function OpenCommandPaletteDialog(props: {
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
+  const startProjectContainer = useAtomCommand(projectContainerEnvironment.start, {
+    reportFailure: false,
+  });
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     label: "project unarchive",
   });
@@ -613,6 +638,9 @@ function OpenCommandPaletteDialog(props: {
   const [isCreatingNewProject, setIsCreatingNewProject] = useState(false);
   // State lags a render behind, so a repeated Enter could start a second create.
   const newProjectSubmittingRef = useRef(false);
+  const [dockerProjectFlow, setDockerProjectFlow] = useState<DockerProjectFlow | null>(null);
+  const [isCreatingDockerProject, setIsCreatingDockerProject] = useState(false);
+  const dockerProjectSubmittingRef = useRef(false);
   // "Add project" from a draft's project picker picks the new project for that draft.
   const [addProjectDraftId] = useState(() =>
     props.openIntent?.kind === "add-project" ? (props.openIntent.draftId ?? null) : null,
@@ -818,7 +846,10 @@ function OpenCommandPaletteDialog(props: {
         )
       : "";
   const canBrowsePaths =
-    browseEnvironmentId !== null && !isRemoteProjectRepositoryStep && newProjectFlow === null;
+    browseEnvironmentId !== null &&
+    !isRemoteProjectRepositoryStep &&
+    newProjectFlow === null &&
+    (dockerProjectFlow === null || dockerProjectFlow.step === "location");
   const browsePath = getFilesystemBrowsePath(query, browseEnvironmentPlatform, canBrowsePaths);
   const isBrowsing = browsePath.isBrowsing;
   const browseDirectoryPath = browsePath.directoryPath;
@@ -1109,10 +1140,20 @@ function OpenCommandPaletteDialog(props: {
   const popView = useStableCallback((): void => {
     viewGeneration.current += 1;
     browseNavigation.invalidate();
+    const dockerFlowBack =
+      dockerProjectFlow === null ? null : dockerProjectFlowBack(dockerProjectFlow);
+    if (dockerFlowBack !== null) {
+      if (dockerProjectSubmittingRef.current) return;
+      setDockerProjectFlow(dockerFlowBack);
+      dispatchSearch({ type: "back" });
+      setHighlightedItemValue(null);
+      return;
+    }
     cloneLookupGeneration.current += 1;
     setIsRemoteProjectLookingUp(false);
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
+    setDockerProjectFlow(null);
     if (viewStack.length <= 1) {
       setAddProjectEnvironmentId(null);
     } else if (newProjectFlow?.sourcesEnvironmentId) {
@@ -1209,6 +1250,16 @@ function OpenCommandPaletteDialog(props: {
     });
   };
 
+  const startDockerProject = (environmentId: EnvironmentId): void => {
+    setAddProjectEnvironmentId(environmentId);
+    setAddProjectCloneFlow(null);
+    setDockerProjectFlow(createDockerProjectFlow(environmentId));
+    pushPaletteView({
+      addonIcon: <ContainerIcon className={ADDON_ICON_CLASS} />,
+      groups: [],
+    });
+  };
+
   const openSourceControlSettings = () => {
     setOpen(false);
     void navigate({ to: "/settings/source-control" });
@@ -1247,6 +1298,41 @@ function OpenCommandPaletteDialog(props: {
         },
       });
     }
+
+    const dockerUnavailableReason =
+      environmentId === dockerStatusEnvironmentId ? dockerUnavailableReasonText : null;
+    const dockerItem: CommandPaletteActionItem = {
+      kind: "action",
+      value: `action:add-project:${environmentId}:docker`,
+      searchTerms: ["docker", "container", "new project", "linux", "ubuntu", "isolated"],
+      title: gt`Docker project`,
+      description: dockerUnavailableReason ?? gt`A new project whose agents run in a container`,
+      icon: <ContainerIcon className={ITEM_ICON_CLASS} />,
+      ...(dockerUnavailableReason === null
+        ? {}
+        : {
+            disabled: true,
+            titleTrailingContent: (
+              <span className="ml-auto">
+                <SharedTooltipTrigger
+                  render={<span className="text-muted-foreground text-xs" />}
+                  label={dockerUnavailableReason}
+                  side="left"
+                  align="end"
+                >
+                  <T>Unavailable</T>
+                </SharedTooltipTrigger>
+              </span>
+            ),
+          }),
+      keepOpen: true,
+      run: async () => {
+        startDockerProject(environmentId);
+      },
+    };
+
+    // Next to "New project": both make a new project from a name.
+    sourceItems.splice(newProjectsRootFor(environmentId) === null ? 0 : 1, 0, dockerItem);
 
     const orderedSources: ReadonlyArray<AddProjectRemoteSource> = [
       "url",
@@ -1396,6 +1482,31 @@ function OpenCommandPaletteDialog(props: {
     addProjectEnvironmentOptions,
     defaultAddProjectEnvironmentId,
   );
+  // Asked only while a sources list or the Docker flow is on screen: it runs `docker` there.
+  const currentViewGroup = currentView?.groups[0]?.value ?? null;
+  const dockerStatusEnvironmentId =
+    dockerProjectFlow?.environmentId ??
+    (addProjectEnvironmentId !== null && currentViewGroup === `sources:${addProjectEnvironmentId}`
+      ? addProjectEnvironmentId
+      : currentViewGroup === ADD_PROJECT_ENTRY_GROUP && addProjectEntry.kind === "choose-source"
+        ? addProjectEntry.environmentId
+        : null);
+  const dockerStatusQuery = useEnvironmentQuery(
+    dockerStatusEnvironmentId === null
+      ? null
+      : projectContainerEnvironment.dockerStatus({
+          environmentId: dockerStatusEnvironmentId,
+          input: {},
+        }),
+    messages,
+  );
+  const dockerStatus = dockerStatusQuery.data ?? null;
+  const dockerUnavailableReasonText =
+    dockerStatus === null
+      ? (dockerStatusQuery.error ?? null)
+      : dockerStatus.available
+        ? null
+        : (dockerStatus.reason ?? gt`Docker is not running on this machine.`);
 
   const openAddProjectFlow = () => {
     switch (addProjectEntry.kind) {
@@ -1457,6 +1568,35 @@ function OpenCommandPaletteDialog(props: {
   const openNewProjectFlow = () => {
     const firstOption = newProjectEnvironmentOptions[0];
     if (firstOption) startNewProject(firstOption.environmentId, null);
+  };
+
+  const openDockerProjectFlow = () => {
+    switch (addProjectEntry.kind) {
+      case "connect-environment":
+        openConnectionSettings();
+        return;
+      case "choose-environment":
+        pushPaletteView({
+          addonIcon: <ContainerIcon className={ADDON_ICON_CLASS} />,
+          groups: [
+            {
+              value: "docker-project-environments",
+              label: gt`Environments`,
+              items: addProjectEnvironmentOptions.map((option) =>
+                buildEnvironmentItem(
+                  option,
+                  `docker-project:environment:${option.environmentId}`,
+                  startDockerProject,
+                ),
+              ),
+            },
+          ],
+        });
+        return;
+      case "choose-source":
+        startDockerProject(addProjectEntry.environmentId);
+        return;
+    }
   };
 
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
@@ -1747,6 +1887,20 @@ function OpenCommandPaletteDialog(props: {
       keepOpen: true,
       run: async () => {
         openNewProjectFlow();
+      },
+    });
+  }
+
+  if (addProjectEnvironmentOptions.length > 0) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-docker-project",
+      searchTerms: ["new docker project", "docker", "container", "create project", "linux"],
+      title: gt`New Docker project`,
+      icon: <ContainerIcon className={ITEM_ICON_CLASS} />,
+      keepOpen: true,
+      run: async () => {
+        openDockerProjectFlow();
       },
     });
   }
@@ -2334,6 +2488,218 @@ function OpenCommandPaletteDialog(props: {
     if (created.value) closeProjectView();
   }
 
+  const dockerExperimentalDistros =
+    dockerProjectFlow !== null &&
+    environments.find(
+      (environment) => environment.environmentId === dockerProjectFlow.environmentId,
+    )?.serverConfig?.settings.dockerExperimentalDistros === true;
+  const dockerHostArchitecture = dockerStatus?.architecture ?? null;
+  const dockerProjectName = dockerProjectFlow?.step === "details" ? query.trim() : "";
+  const dockerProjectPorts = parseDockerProjectPorts(
+    dockerProjectFlow?.step === "ports" ? query : (dockerProjectFlow?.portsInput ?? ""),
+    messages,
+  );
+  const dockerEnvironmentConnected = canCreateProjectInEnvironment(
+    environments.find(
+      (environment) => environment.environmentId === dockerProjectFlow?.environmentId,
+    )?.connection.phase,
+  );
+  const canContinueDockerProject =
+    dockerProjectFlow?.step === "details" &&
+    dockerProjectName.length > 0 &&
+    dockerStatus?.available === true &&
+    dockerEnvironmentConnected;
+
+  function goToDockerProjectStep(step: "location" | "ports"): void {
+    if (dockerProjectFlow === null || dockerProjectFlow.step !== "details") return;
+    const flow = moveDockerProjectFlow(dockerProjectFlow, step, query);
+    if (step === "ports") {
+      setDockerProjectFlow(flow);
+      pushPaletteView({ addonIcon: <EthernetPortIcon className={ADDON_ICON_CLASS} />, groups: [] });
+      setQuery(flow.portsInput);
+      return;
+    }
+    if (!canContinueDockerProject || dockerStatus === null) return;
+    const location = dockerProjectLocation(dockerStatus.defaultProjectsDirectory, flow.name);
+    void browseNavigation.run(
+      () => prefetchBrowsePath(getBrowseDirectoryPath(location), flow.environmentId, null),
+      () => {
+        setDockerProjectFlow(flow);
+        pushPaletteView({ addonIcon: <ContainerIcon className={ADDON_ICON_CLASS} />, groups: [] });
+        setQuery(location);
+      },
+    );
+  }
+
+  function confirmDockerProjectPorts(): void {
+    if (dockerProjectFlow?.step !== "ports" || !dockerProjectPorts.ok) return;
+    setDockerProjectFlow({
+      ...dockerProjectFlow,
+      step: "details",
+      portsInput: dockerProjectPorts.ports.join(", "),
+    });
+    viewGeneration.current += 1;
+    dispatchSearch({ type: "back" });
+    setHighlightedItemValue(null);
+  }
+
+  function setDockerProjectLocation(path: string): void {
+    setHighlightedItemValue(null);
+    setQuery(path);
+    setBrowseGeneration((generation) => generation + 1);
+  }
+
+  async function submitDockerProject(rawLocation: string): Promise<void> {
+    const flow = dockerProjectFlow;
+    if (flow?.step !== "location" || dockerProjectSubmittingRef.current) return;
+    const environment = environments.find(
+      (candidate) => candidate.environmentId === flow.environmentId,
+    );
+    if (!canCreateProjectInEnvironment(environment?.connection.phase)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Environment unavailable`,
+          description: environment
+            ? gt`${{ environment: environment.label }} is not connected.`
+            : gt`The selected environment is not connected.`,
+        }),
+      );
+      return;
+    }
+    if (!readEnvironmentScope(flow.environmentId, AuthOrchestrationOperateScope)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Cannot add project`,
+          description: gt`This connection cannot add projects.`,
+        }),
+      );
+      return;
+    }
+    const location = rawLocation.trim();
+    if (isUnsupportedWindowsProjectPath(location, browseEnvironmentPlatform)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not create the Docker project`,
+          description: gt`Windows-style paths are only supported on Windows.`,
+        }),
+      );
+      return;
+    }
+    if (isExplicitRelativeProjectPath(location) && !currentProjectCwdForBrowse) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not create the Docker project`,
+          description: gt`Relative paths require an active project.`,
+        }),
+      );
+      return;
+    }
+    const workspaceRoot = resolveProjectPathForDispatch(
+      location,
+      currentProjectCwdForBrowse,
+      browseEnvironmentPlatform,
+    );
+    const ports = parseDockerProjectPorts(flow.portsInput, messages);
+    if (workspaceRoot.length === 0 || !ports.ok) return;
+    const existing = findProjectByPath(
+      projects.filter((project) => project.environmentId === flow.environmentId),
+      workspaceRoot,
+    );
+    if (existing) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`This folder is already a project`,
+          description: gt`${{ project: existing.title }} uses it. To run it in Docker, change it in its project settings.`,
+        }),
+      );
+      return;
+    }
+
+    const closeProjectView = captureProjectViewClose();
+    using projectOpen = captureProjectOpen();
+    dockerProjectSubmittingRef.current = true;
+    setIsCreatingDockerProject(true);
+    const projectId = newProjectId();
+    const createResult = await createProject({
+      environmentId: flow.environmentId,
+      input: {
+        projectId,
+        title: flow.name,
+        workspaceRoot,
+        createWorkspaceRootIfMissing: true,
+        defaultModelSelection: null,
+        container: dockerProjectContainerConfig({
+          flow,
+          experimentalDistros: dockerExperimentalDistros,
+          ports: ports.ports,
+        }),
+      },
+    });
+    dockerProjectSubmittingRef.current = false;
+    setIsCreatingDockerProject(false);
+    if (createResult._tag === "Failure") {
+      if (!isAtomCommandInterrupted(createResult)) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not create the Docker project`,
+            description: errorMessage(squashAtomCommandFailure(createResult), m),
+          }),
+        );
+      }
+      return;
+    }
+
+    // The image build can take minutes; the container's state shows in the project meanwhile.
+    if (readEnvironmentScope(flow.environmentId, AuthSourceControlWriteScope)) {
+      void startProjectContainer({ environmentId: flow.environmentId, input: { projectId } }).then(
+        (result) => {
+          if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: m(msg`The container for ${{ project: flow.name }} did not start`),
+              description: errorMessage(squashAtomCommandFailure(result), m),
+            }),
+          );
+        },
+      );
+    }
+    toastManager.add(
+      stackedThreadToast({
+        type: "success",
+        title: gt`Created ${{ name: flow.name }}`,
+        description: gt`Building its container. The first build can take a few minutes.`,
+      }),
+    );
+
+    const navigationResult = await settlePromise(() =>
+      openAddedProject(
+        scopeProjectRef(flow.environmentId, projectId),
+        createResult.value,
+        projectOpen,
+      ),
+    );
+    if (navigationResult._tag === "Failure") {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Failed to open project`,
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(navigationResult), m) ??
+            gt`An error occurred.`,
+        }),
+      );
+      return;
+    }
+    closeProjectView();
+  }
+
   function getDefaultCloneDestination(
     environmentId: EnvironmentId,
     remoteUrl: string,
@@ -2753,8 +3119,148 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
+  const dockerSelectedCheck = (
+    <CheckIcon className="ms-auto size-4 shrink-0 text-muted-foreground/70" />
+  );
+  const dockerProjectDetailGroups: CommandPaletteView["groups"] =
+    dockerProjectFlow?.step !== "details"
+      ? []
+      : [
+          {
+            value: "docker-project-architecture",
+            label: gt`Architecture`,
+            items: (["native", "amd64", "arm64"] as const).map((architecture) => {
+              const selected = dockerProjectFlow.architecture === architecture;
+              const emulated = isEmulatedProjectContainerArchitecture(
+                architecture,
+                dockerHostArchitecture,
+              );
+              return {
+                kind: "action" as const,
+                value: `docker-project:architecture:${architecture}`,
+                searchTerms: [],
+                title: projectContainerArchitectureLabel(
+                  architecture,
+                  dockerHostArchitecture,
+                  messages,
+                ),
+                ...(architecture === "native"
+                  ? { description: gt`Matches this machine, fastest` }
+                  : emulated
+                    ? { description: gt`Emulated, much slower` }
+                    : {}),
+                icon: <CpuIcon className={ITEM_ICON_CLASS} />,
+                ...(selected ? { titleTrailingContent: dockerSelectedCheck } : {}),
+                ...(isCreatingDockerProject ? { disabled: true } : {}),
+                checked: selected,
+                keepOpen: true,
+                run: async () => {
+                  setDockerProjectFlow((flow) =>
+                    flow === null
+                      ? flow
+                      : selectDockerProjectArchitecture(flow, architecture, dockerHostArchitecture),
+                  );
+                },
+              };
+            }),
+          },
+          {
+            value: "docker-project-distro",
+            label: gt`Linux distribution`,
+            items: [
+              ...dockerProjectDistroOptions({
+                experimentalDistros: dockerExperimentalDistros,
+                architecture: dockerProjectFlow.architecture,
+                hostArchitecture: dockerHostArchitecture,
+              }).map((option): CommandPaletteActionItem => {
+                const selected =
+                  effectiveDockerProjectDistro(dockerProjectFlow, dockerExperimentalDistros) ===
+                  option.distro;
+                return {
+                  kind: "action",
+                  value: `docker-project:distro:${option.distro}`,
+                  searchTerms: [],
+                  title: projectContainerDistroLabel(option.distro),
+                  ...(option.experimental
+                    ? {
+                        description: option.supportsArchitecture
+                          ? gt`Experimental`
+                          : gt`Experimental. amd64 only, picking it switches the architecture`,
+                      }
+                    : { description: gt`Default` }),
+                  icon: <ContainerIcon className={ITEM_ICON_CLASS} />,
+                  ...(selected ? { titleTrailingContent: dockerSelectedCheck } : {}),
+                  ...(isCreatingDockerProject ? { disabled: true } : {}),
+                  checked: selected,
+                  keepOpen: true,
+                  run: async () => {
+                    setDockerProjectFlow((flow) =>
+                      flow === null
+                        ? flow
+                        : selectDockerProjectDistro(flow, option.distro, dockerHostArchitecture),
+                    );
+                  },
+                };
+              }),
+              ...(dockerExperimentalDistros
+                ? []
+                : [
+                    {
+                      kind: "action" as const,
+                      value: "docker-project:more-distros",
+                      searchTerms: [],
+                      title: gt`More distributions`,
+                      description: gt`Turn on Experimental Docker distros in Settings → Labs`,
+                      icon: <FlaskConicalIcon className={ITEM_ICON_CLASS} />,
+                      titleTrailingContent: (
+                        <ChevronRightIcon className="-me-0.5 ms-auto size-4 shrink-0 text-muted-foreground/70" />
+                      ),
+                      run: async () => {
+                        await navigate({ to: "/settings/labs" });
+                      },
+                    },
+                  ]),
+            ],
+          },
+          {
+            value: "docker-project-options",
+            label: gt`Options`,
+            items: [
+              {
+                kind: "action",
+                value: "docker-project:ports",
+                searchTerms: [],
+                title: gt`Published ports`,
+                description:
+                  dockerProjectFlow.portsInput.length > 0
+                    ? dockerProjectFlow.portsInput
+                    : gt`None. Add ports to reach dev servers on localhost`,
+                icon: <EthernetPortIcon className={ITEM_ICON_CLASS} />,
+                titleTrailingContent: (
+                  <ChevronRightIcon className="-me-0.5 ms-auto size-4 shrink-0 text-muted-foreground/70" />
+                ),
+                ...(isCreatingDockerProject ? { disabled: true } : {}),
+                keepOpen: true,
+                run: async () => {
+                  goToDockerProjectStep("ports");
+                },
+              },
+            ],
+          },
+        ];
+  const dockerLocationBrowseGroups = browseGroups.map((group) =>
+    group.value === "directories" ? { ...group, label: gt`Choose the project folder` } : group,
+  );
+
   let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
-  if (newProjectFlow !== null) {
+  if (dockerProjectFlow?.step === "details") {
+    displayedGroups = dockerProjectDetailGroups;
+  } else if (dockerProjectFlow?.step === "ports") {
+    displayedGroups = [];
+  } else if (dockerProjectFlow?.step === "location") {
+    displayedGroups =
+      isBrowsing && !relativePathNeedsActiveProject ? dockerLocationBrowseGroups : [];
+  } else if (newProjectFlow !== null) {
     displayedGroups = [
       ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),
       ...newProjectOptionGroups,
@@ -2769,15 +3275,22 @@ function OpenCommandPaletteDialog(props: {
   }
   const resultRows = buildCommandPaletteRows(displayedGroups);
   const autoHighlightsFirstRow =
-    !isBrowsing && !isRemoteProjectCloneFlow && newProjectFlow === null;
+    !isBrowsing &&
+    !isRemoteProjectCloneFlow &&
+    newProjectFlow === null &&
+    dockerProjectFlow === null;
 
   const inputPlaceholder =
     workspaceFolder !== null
       ? gt`Choose a workspace folder`
-      : newProjectFlow !== null
-        ? gt`Project name`
-        : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
-          getCommandPaletteInputPlaceholder(paletteMode, messages));
+      : dockerProjectFlow?.step === "ports"
+        ? gt`Ports, e.g. 3000, 5173`
+        : dockerProjectFlow?.step === "location"
+          ? gt`Project folder`
+          : newProjectFlow !== null || dockerProjectFlow !== null
+            ? gt`Project name`
+            : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
+              getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
   const hasHighlightedBrowseItem = highlightedItemValue?.startsWith("browse:") ?? false;
   const canWriteSourceControl = useEnvironmentScope(
@@ -2790,12 +3303,14 @@ function OpenCommandPaletteDialog(props: {
   );
   const canCloneProject = canWriteSourceControl && canCreateClonedProject;
   const isCloneDestinationStep = addProjectCloneFlow?.step === "confirm";
+  const isDockerLocationStep = dockerProjectFlow?.step === "location";
   const canSubmitBrowsePath =
     isBrowsing &&
     !relativePathNeedsActiveProject &&
     canCreateProject &&
     (workspaceFolder === null || (!workspaceFolderPending && query.trim().length > 0)) &&
     (!isCloneDestinationStep || canCloneProject) &&
+    !(isDockerLocationStep && isCreatingDockerProject) &&
     canCreateProjectInEnvironment(browseEnvironment?.connection.phase);
   const willCreateProjectPath =
     workspaceFolder === null &&
@@ -2810,15 +3325,19 @@ function OpenCommandPaletteDialog(props: {
   const submitActionLabel =
     workspaceFolder !== null
       ? gt`Use folder`
-      : isCloneDestinationStep
-        ? willCreateProjectPath
-          ? gt`Create & Clone`
-          : gt`Clone`
-        : willCreateProjectPath
-          ? gt`Create & Add`
-          : gt`Add`;
+      : isDockerLocationStep
+        ? gt`Create`
+        : isCloneDestinationStep
+          ? willCreateProjectPath
+            ? gt`Create & Clone`
+            : gt`Clone`
+          : willCreateProjectPath
+            ? gt`Create & Add`
+            : gt`Add`;
   const addShortcutLabel = hasHighlightedBrowseItem ? `${submitModifierLabel} Enter` : "Enter";
-  const hasHighlightedNewProjectItem = newProjectFlow !== null && highlightedItemValue !== null;
+  const hasHighlightedNewProjectItem =
+    (newProjectFlow !== null || dockerProjectFlow?.step === "details") &&
+    highlightedItemValue !== null;
   const createShortcutLabel = hasHighlightedNewProjectItem
     ? `${submitModifierLabel} Enter`
     : "Enter";
@@ -2965,6 +3484,23 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
+    if (
+      dockerProjectFlow !== null &&
+      dockerProjectFlow.step !== "location" &&
+      event.key === "Enter" &&
+      (dockerProjectFlow.step === "ports" ||
+        !hasHighlightedNewProjectItem ||
+        isPrimaryModifierPressed(event)) &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
+      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+      event.preventDefault();
+      if (dockerProjectFlow.step === "ports") confirmDockerProjectPorts();
+      else goToDockerProjectStep("location");
+      return;
+    }
+
     const shouldSubmitBrowsePath =
       canSubmitBrowsePath &&
       event.key === "Enter" &&
@@ -2972,7 +3508,9 @@ function OpenCommandPaletteDialog(props: {
 
     if (shouldSubmitBrowsePath) {
       event.preventDefault();
-      if (isCloneDestinationStep) {
+      if (isDockerLocationStep) {
+        void submitDockerProject(resolvedAddProjectPath);
+      } else if (isCloneDestinationStep) {
         void submitAddProjectCloneFlow(resolvedAddProjectPath);
       } else {
         void submitBrowseFolder(resolvedAddProjectPath);
@@ -3098,7 +3636,9 @@ function OpenCommandPaletteDialog(props: {
     const paletteAtPick = useCommandPaletteStore.getState();
     const flowGeneration = cloneLookupGeneration.current;
     const folderSelectionIsStale = () =>
-      (addProjectCloneFlow?.step === "confirm" || workspaceFolder !== null) &&
+      (addProjectCloneFlow?.step === "confirm" ||
+        workspaceFolder !== null ||
+        dockerProjectFlow !== null) &&
       (useCommandPaletteStore.getState() !== paletteAtPick ||
         cloneLookupGeneration.current !== flowGeneration);
 
@@ -3182,6 +3722,20 @@ function OpenCommandPaletteDialog(props: {
         );
         return;
       }
+      if (dockerProjectFlow !== null) {
+        if (selection.environmentId !== dockerProjectFlow.environmentId) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Could not use that folder`,
+              description: gt`Choose a folder in the environment the Docker project is made in.`,
+            }),
+          );
+        } else {
+          setDockerProjectLocation(selection.linuxPath);
+        }
+        return;
+      }
       if (workspaceFolder !== null) {
         if (selection.environmentId !== workspaceFolder.thread.environmentId) {
           setWorkspaceFolderError(gt`Choose a folder on the thread's machine.`);
@@ -3221,6 +3775,11 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
+    // The picked folder goes in the input, to confirm with Enter before anything is built.
+    if (dockerProjectFlow !== null) {
+      setDockerProjectLocation(pickedPath);
+      return;
+    }
     if (addProjectCloneFlow?.step === "confirm") {
       await submitAddProjectCloneFlow(
         getCloneDestinationForPickedFolder({
@@ -3244,7 +3803,29 @@ function OpenCommandPaletteDialog(props: {
           ? gt`This connection cannot change threads.`
           : gt`This connection cannot add projects.`;
   const inputAccessory =
-    newProjectFlow !== null ? (
+    dockerProjectFlow?.step === "details" ? (
+      <CommandPaletteSubmitButton
+        id={submitButtonId}
+        label={gt`Continue`}
+        shortcutLabel={createShortcutLabel}
+        ariaLabel={gt`Continue (${{ shortcut: createShortcutLabel }})`}
+        tooltip={gt`Continue (${{ shortcut: createShortcutLabel }})`}
+        disabled={!canContinueDockerProject}
+        onSubmit={() => {
+          goToDockerProjectStep("location");
+        }}
+      />
+    ) : dockerProjectFlow?.step === "ports" ? (
+      <CommandPaletteSubmitButton
+        id={submitButtonId}
+        label={gt`Done`}
+        shortcutLabel="Enter"
+        ariaLabel={gt`Done (Enter)`}
+        tooltip={gt`Done (Enter)`}
+        disabled={!dockerProjectPorts.ok}
+        onSubmit={confirmDockerProjectPorts}
+      />
+    ) : newProjectFlow !== null ? (
       <CommandPaletteSubmitButton
         id={submitButtonId}
         label={isCreatingNewProject ? gt`Creating` : gt`Create`}
@@ -3276,7 +3857,9 @@ function OpenCommandPaletteDialog(props: {
             ? gt`Saving…`
             : isCloneDestinationStep && isRemoteProjectPending
               ? gt`Cloning`
-              : submitActionLabel
+              : isDockerLocationStep && isCreatingDockerProject
+                ? gt`Creating`
+                : submitActionLabel
         }
         shortcutLabel={addShortcutLabel}
         ariaLabel={browseSubmitLabel}
@@ -3286,13 +3869,16 @@ function OpenCommandPaletteDialog(props: {
           !canCreateProjectInEnvironment(browseEnvironment?.connection.phase) ||
           relativePathNeedsActiveProject ||
           (isCloneDestinationStep && (!canCloneProject || isRemoteProjectPending)) ||
+          (isDockerLocationStep && isCreatingDockerProject) ||
           (workspaceFolder !== null && !canSubmitBrowsePath)
         }
         onSubmit={() => {
           if (relativePathNeedsActiveProject) {
             return;
           }
-          if (isCloneDestinationStep) {
+          if (isDockerLocationStep) {
+            void submitDockerProject(resolvedAddProjectPath);
+          } else if (isCloneDestinationStep) {
             void submitAddProjectCloneFlow(resolvedAddProjectPath);
           } else {
             void submitBrowseFolder(resolvedAddProjectPath);
@@ -3302,17 +3888,76 @@ function OpenCommandPaletteDialog(props: {
     ) : null;
 
   const footerActionLabel =
-    newProjectFlow !== null
+    dockerProjectFlow?.step === "details"
       ? highlightedItemValue === null
-        ? gt`Create`
-        : highlightedItemValue === newProjectPublishToggleValue
-          ? gt`Toggle`
-          : gt`Select`
-      : addProjectCloneFlow?.step === "repository"
-        ? (remoteProjectButtonLabel ?? gt`Continue`)
-        : !canSubmitBrowsePath || hasHighlightedBrowseItem
-          ? gt`Select`
-          : undefined;
+        ? gt`Continue`
+        : gt`Select`
+      : dockerProjectFlow?.step === "ports"
+        ? gt`Done`
+        : newProjectFlow !== null
+          ? highlightedItemValue === null
+            ? gt`Create`
+            : highlightedItemValue === newProjectPublishToggleValue
+              ? gt`Toggle`
+              : gt`Select`
+          : addProjectCloneFlow?.step === "repository"
+            ? (remoteProjectButtonLabel ?? gt`Continue`)
+            : !canSubmitBrowsePath || hasHighlightedBrowseItem
+              ? gt`Select`
+              : undefined;
+
+  const dockerProjectEnvironmentLabel =
+    dockerProjectFlow !== null && addProjectEnvironmentOptions.length > 1
+      ? (environmentLabelById.get(dockerProjectFlow.environmentId) ?? null)
+      : null;
+  const dockerProjectSpec =
+    dockerProjectFlow === null
+      ? ""
+      : [
+          projectContainerDistroLabel(
+            effectiveDockerProjectDistro(dockerProjectFlow, dockerExperimentalDistros),
+          ),
+          projectContainerArchitectureLabel(
+            dockerProjectFlow.architecture,
+            dockerHostArchitecture,
+            messages,
+          ),
+          ...(dockerProjectFlow.portsInput.length > 0
+            ? [gt`Ports ${{ ports: dockerProjectFlow.portsInput }}`]
+            : []),
+        ].join(" · ");
+  const dockerProjectSummary =
+    dockerProjectFlow === null ? null : dockerProjectFlow.step === "details" ? (
+      <DockerProjectSummary
+        title={dockerProjectName.length > 0 ? dockerProjectName : gt`New Docker project`}
+        description={
+          dockerStatus === null
+            ? dockerStatusQuery.isPending
+              ? gt`Checking Docker…`
+              : dockerProjectSpec
+            : dockerProjectName.length > 0
+              ? dockerProjectEnvironmentLabel === null
+                ? gt`Creates ${{ path: dockerProjectLocation(dockerStatus.defaultProjectsDirectory, dockerProjectName) }}`
+                : gt`Creates ${{ path: dockerProjectLocation(dockerStatus.defaultProjectsDirectory, dockerProjectName) }} on ${{ environment: dockerProjectEnvironmentLabel }}`
+              : dockerProjectEnvironmentLabel === null
+                ? gt`Goes in ${{ root: dockerStatus.defaultProjectsDirectory }}`
+                : gt`Goes in ${{ root: dockerStatus.defaultProjectsDirectory }} on ${{ environment: dockerProjectEnvironmentLabel }}`
+        }
+        problem={dockerUnavailableReasonText}
+      />
+    ) : dockerProjectFlow.step === "location" ? (
+      <DockerProjectSummary
+        title={dockerProjectFlow.name}
+        description={dockerProjectSpec}
+        hint={gt`Pick any folder, also one that already holds repositories: they are mounted into the container as they are.`}
+      />
+    ) : (
+      <DockerProjectSummary
+        title={gt`Published ports`}
+        description={gt`Dev servers on these ports in the container are reachable on localhost.`}
+        problem={dockerProjectPorts.ok ? null : dockerProjectPorts.error}
+      />
+    );
 
   const footerTrailing = canOpenProjectFromFileManager ? (
     <CommandFooterAction
@@ -3333,7 +3978,7 @@ function OpenCommandPaletteDialog(props: {
 
   return (
     <CommandPaletteContent
-      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : (addProjectCloneFlow?.step ?? "none")}`}
+      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : dockerProjectFlow ? `docker-${dockerProjectFlow.step}` : (addProjectCloneFlow?.step ?? "none")}`}
       aria-label={gt`Command palette`}
       autoHighlight={autoHighlightsFirstRow ? "always" : false}
       footerActionLabel={footerActionLabel}
@@ -3343,7 +3988,10 @@ function OpenCommandPaletteDialog(props: {
         className:
           hasHighlightedNewProjectItem || workspaceFolder !== null
             ? "*:data-[slot=autocomplete-input]:pe-38!"
-            : addProjectCloneFlow?.step === "repository" || newProjectFlow !== null
+            : addProjectCloneFlow?.step === "repository" ||
+                newProjectFlow !== null ||
+                dockerProjectFlow?.step === "details" ||
+                dockerProjectFlow?.step === "ports"
               ? "*:data-[slot=autocomplete-input]:pe-32!"
               : isBrowsing
                 ? browseInputEndPaddingClass({
@@ -3400,6 +4048,7 @@ function OpenCommandPaletteDialog(props: {
           environmentLabel={newProjectEnvironmentLabel}
         />
       ) : null}
+      {dockerProjectSummary}
       {addProjectCloneFlow?.step === "confirm" ? (
         <RemoteRepositorySummary
           source={addProjectCloneFlow.source}
@@ -3438,19 +4087,29 @@ function OpenCommandPaletteDialog(props: {
                     ? gt`Enter a Git clone URL and press Enter to continue.`
                     : gt`Enter a repository path and press Enter to look it up.`,
               }
-            : addProjectCloneFlow?.step === "confirm"
-              ? { emptyStateMessage: gt`Choose a destination path and press Enter to clone.` }
-              : relativePathNeedsActiveProject
-                ? { emptyStateMessage: gt`Relative paths require an active project.` }
-                : willCreateProjectPath
-                  ? {
-                      emptyStateMessage: gt`Press Enter to create this folder and add it as a project.`,
-                    }
-                  : isThreadSearchPending
-                    ? { emptyStateMessage: gt`Searching thread messages…` }
-                    : isThreadSearchFailed
-                      ? { emptyStateMessage: gt`Couldn't search thread messages.` }
-                      : {})}
+            : dockerProjectFlow?.step === "ports"
+              ? {
+                  emptyStateMessage: gt`Separate ports with commas. Leave it empty to publish none.`,
+                }
+              : isDockerLocationStep
+                ? {
+                    emptyStateMessage: willCreateProjectPath
+                      ? gt`Press Enter to create this folder and the Docker project.`
+                      : gt`Press Enter to create the Docker project in this folder.`,
+                  }
+                : addProjectCloneFlow?.step === "confirm"
+                  ? { emptyStateMessage: gt`Choose a destination path and press Enter to clone.` }
+                  : relativePathNeedsActiveProject
+                    ? { emptyStateMessage: gt`Relative paths require an active project.` }
+                    : willCreateProjectPath
+                      ? {
+                          emptyStateMessage: gt`Press Enter to create this folder and add it as a project.`,
+                        }
+                      : isThreadSearchPending
+                        ? { emptyStateMessage: gt`Searching thread messages…` }
+                        : isThreadSearchFailed
+                          ? { emptyStateMessage: gt`Couldn't search thread messages.` }
+                          : {})}
         />
       </CommandPaletteThreadQueryContext>
     </CommandPaletteContent>

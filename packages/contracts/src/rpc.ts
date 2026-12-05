@@ -484,6 +484,21 @@ import {
   ProjectCloneSubscribeInput,
 } from "./projectClone.ts";
 import {
+  ProjectContainerActionInput,
+  ProjectContainerActionResult,
+  ProjectContainerAddRepositoryInput,
+  ProjectContainerAddRepositoryResult,
+  ProjectContainerDockerStatus,
+  ProjectContainerDockerStatusInput,
+  ProjectContainerError,
+  ProjectContainerGitHubSignInStartResult,
+  ProjectContainerGitHubSignInWaitResult,
+  ProjectContainerListEvent,
+  ProjectContainerListRepositoriesInput,
+  ProjectContainerListRepositoriesResult,
+  ProjectContainerSubscribeInput,
+} from "./projectContainer.ts";
+import {
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
   SourceControlDiscoveryResult,
@@ -753,6 +768,17 @@ export const WS_METHODS = {
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
   subscribeProjectClones: "subscribeProjectClones",
+  projectContainerDockerStatus: "projectContainer.dockerStatus",
+  projectContainerStart: "projectContainer.start",
+  projectContainerStop: "projectContainer.stop",
+  projectContainerRebuild: "projectContainer.rebuild",
+  projectContainerGitHubSignInStart: "projectContainer.githubSignInStart",
+  projectContainerGitHubSignInWait: "projectContainer.githubSignInWait",
+  projectContainerGitHubSignInCancel: "projectContainer.githubSignInCancel",
+  projectContainerGitHubSignOut: "projectContainer.githubSignOut",
+  projectContainerListRepositories: "projectContainer.listRepositories",
+  projectContainerAddRepository: "projectContainer.addRepository",
+  subscribeProjectContainers: "subscribeProjectContainers",
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
@@ -1714,6 +1740,93 @@ const WsProjectCloneRetryRpc = Rpc.make(WS_METHODS.projectCloneRetry, {
 const WsSubscribeProjectClonesRpc = Rpc.make(WS_METHODS.subscribeProjectClones, {
   payload: ProjectCloneSubscribeInput,
   success: ProjectCloneListEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const ProjectContainerRpcError = Schema.Union([
+  ProjectContainerError,
+  EnvironmentAuthorizationError,
+]);
+
+const WsProjectContainerDockerStatusRpc = Rpc.make(WS_METHODS.projectContainerDockerStatus, {
+  payload: ProjectContainerDockerStatusInput,
+  success: ProjectContainerDockerStatus,
+  error: EnvironmentAuthorizationError,
+});
+
+// Builds the image and creates the container when missing; returns once it runs.
+const WsProjectContainerStartRpc = Rpc.make(WS_METHODS.projectContainerStart, {
+  payload: ProjectContainerActionInput,
+  success: ProjectContainerActionResult,
+  error: ProjectContainerRpcError,
+});
+
+const WsProjectContainerStopRpc = Rpc.make(WS_METHODS.projectContainerStop, {
+  payload: ProjectContainerActionInput,
+  success: ProjectContainerActionResult,
+  error: ProjectContainerRpcError,
+});
+
+const WsProjectContainerRebuildRpc = Rpc.make(WS_METHODS.projectContainerRebuild, {
+  payload: ProjectContainerActionInput,
+  success: ProjectContainerActionResult,
+  error: ProjectContainerRpcError,
+});
+
+// GitHub's device sign-in inside the container; `wait` resolves when it ends.
+const WsProjectContainerGitHubSignInStartRpc = Rpc.make(
+  WS_METHODS.projectContainerGitHubSignInStart,
+  {
+    payload: ProjectContainerActionInput,
+    success: ProjectContainerGitHubSignInStartResult,
+    error: ProjectContainerRpcError,
+  },
+);
+
+const WsProjectContainerGitHubSignInWaitRpc = Rpc.make(
+  WS_METHODS.projectContainerGitHubSignInWait,
+  {
+    payload: ProjectContainerActionInput,
+    success: ProjectContainerGitHubSignInWaitResult,
+    error: ProjectContainerRpcError,
+  },
+);
+
+const WsProjectContainerGitHubSignInCancelRpc = Rpc.make(
+  WS_METHODS.projectContainerGitHubSignInCancel,
+  {
+    payload: ProjectContainerActionInput,
+    success: ProjectContainerActionResult,
+    error: ProjectContainerRpcError,
+  },
+);
+
+const WsProjectContainerGitHubSignOutRpc = Rpc.make(WS_METHODS.projectContainerGitHubSignOut, {
+  payload: ProjectContainerActionInput,
+  success: ProjectContainerActionResult,
+  error: ProjectContainerRpcError,
+});
+
+const WsProjectContainerListRepositoriesRpc = Rpc.make(
+  WS_METHODS.projectContainerListRepositories,
+  {
+    payload: ProjectContainerListRepositoriesInput,
+    success: ProjectContainerListRepositoriesResult,
+    error: ProjectContainerRpcError,
+  },
+);
+
+// Clones inside the container into the project folder; progress uses the subscription.
+const WsProjectContainerAddRepositoryRpc = Rpc.make(WS_METHODS.projectContainerAddRepository, {
+  payload: ProjectContainerAddRepositoryInput,
+  success: ProjectContainerAddRepositoryResult,
+  error: ProjectContainerRpcError,
+});
+
+const WsSubscribeProjectContainersRpc = Rpc.make(WS_METHODS.subscribeProjectContainers, {
+  payload: ProjectContainerSubscribeInput,
+  success: ProjectContainerListEvent,
   error: EnvironmentAuthorizationError,
   stream: true,
 });
@@ -2763,6 +2876,17 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectCloneCancelRpc,
   WsProjectCloneRetryRpc,
   WsSubscribeProjectClonesRpc,
+  WsProjectContainerDockerStatusRpc,
+  WsProjectContainerStartRpc,
+  WsProjectContainerStopRpc,
+  WsProjectContainerRebuildRpc,
+  WsProjectContainerGitHubSignInStartRpc,
+  WsProjectContainerGitHubSignInWaitRpc,
+  WsProjectContainerGitHubSignInCancelRpc,
+  WsProjectContainerGitHubSignOutRpc,
+  WsProjectContainerListRepositoriesRpc,
+  WsProjectContainerAddRepositoryRpc,
+  WsSubscribeProjectContainersRpc,
   WsProjectsListEntriesRpc,
   WsProjectsListIgnoredFilesRpc,
   WsProjectsReadFileRpc,

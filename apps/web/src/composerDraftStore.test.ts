@@ -2992,6 +2992,21 @@ describe("composerDraftStore checkout pull request", () => {
     expect(store().getDraftSession(draftId)?.worktreeRepositories).toBeUndefined();
   });
 
+  it("keeps the folders a project-folder draft is limited to until the project changes", () => {
+    store().setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store().setDraftThreadContext(draftId, { workspaceScope: ["/work/web", "/work/api"] });
+    // An unrelated change keeps the scope, in the order it was picked.
+    store().setDraftThreadContext(draftId, { envMode: "worktree" });
+    expect(store().getDraftSession(draftId)?.workspaceScope).toEqual(["/work/web", "/work/api"]);
+    // No folder is the whole project again.
+    store().setDraftThreadContext(draftId, { workspaceScope: [] });
+    expect(store().getDraftSession(draftId)).not.toHaveProperty("workspaceScope");
+
+    store().setDraftThreadContext(draftId, { workspaceScope: ["/work/api"] });
+    store().setDraftThreadContext(draftId, { projectRef: otherProjectRef });
+    expect(store().getDraftSession(draftId)).not.toHaveProperty("workspaceScope");
+  });
+
   it("persists the pull request and still restores drafts saved without one", async () => {
     vi.useFakeTimers();
     try {
@@ -3022,6 +3037,7 @@ describe("composerDraftStore checkout pull request", () => {
               ...persistedDraftThread(threadId),
               checkoutPullRequest: checkout,
               worktreeRepositories: ["/work/api"],
+              workspaceScope: ["/work/web"],
             },
             [legacyDraftId]: persistedDraftThread(ThreadId.make("thread-legacy")),
           },
@@ -3040,8 +3056,13 @@ describe("composerDraftStore checkout pull request", () => {
       expect(checkoutPullRequestUrlToLink(legacy)).toBeNull();
       expect(
         partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId],
-      ).toMatchObject({ checkoutPullRequest: checkout, worktreeRepositories: ["/work/api"] });
+      ).toMatchObject({
+        checkoutPullRequest: checkout,
+        worktreeRepositories: ["/work/api"],
+        workspaceScope: ["/work/web"],
+      });
       expect(legacy).not.toHaveProperty("worktreeRepositories");
+      expect(legacy).not.toHaveProperty("workspaceScope");
     } finally {
       await useComposerDraftStore.persist.clearStorage();
       vi.useRealTimers();

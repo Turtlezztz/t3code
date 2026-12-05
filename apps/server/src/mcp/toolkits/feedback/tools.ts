@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import {
   FeedbackAwaitingApproval,
   FeedbackInput,
@@ -30,5 +31,6 @@ export const FeedbackToolkit = Toolkit.make(
     success: Schema.Union([FeedbackSubmitResult, FeedbackAwaitingApproval]),
   })
     .annotate(Tool.Destructive, false)
-    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileFeedbackOff),
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileFeedbackOff)
+    .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed),
 );

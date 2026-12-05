@@ -162,6 +162,9 @@ import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
+import * as ContainerPaths from "./container/ContainerPaths.ts";
+import * as DockerProjectContainers from "./container/DockerProjectContainers.ts";
+import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
@@ -507,6 +510,18 @@ const layerProjectCloneTracker = ProjectCloneTracker.layer.pipe(
   Layer.provide(layerSourceControlRepositoryService),
 );
 
+// The same store, project service and task folders the runtime uses: layers memoize by reference.
+const layerProjectContainers = DockerProjectContainers.layer().pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ProjectStore.layer,
+      RuntimeLayer.layerProjectService,
+      TaskFolderStore.layer,
+      OrchestrationEventStore.layer,
+    ),
+  ),
+);
+
 const layerKnownWorkspaces = KnownWorkspaces.layer.pipe(
   Layer.provide(ProjectStore.layer),
   Layer.provide(GitVcsDriver.layer),
@@ -821,7 +836,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(ProviderInstallationGate.layer),
   // Provider hydration builds the Claude runner, which reports agents to the same scanner the
   // terminal and preview layers share.
-  Layer.provideMerge(layerPortScanner),
+  // Containers sit below everything that runs a process, so terminals, turns and scripts reach one.
+  Layer.provideMerge(Layer.merge(layerPortScanner, layerProjectContainers)),
   Layer.provideMerge(
     Layer.mergeAll(
       AntigravityInstallation.AntigravityInstallation.layer.pipe(
@@ -1461,6 +1477,8 @@ const layerMakeServer = Layer.unwrap(
       Layer.provide(layerApplicationObservability),
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(VcsProcess.layer),
+      // Below every Git spawn point, VcsProcess's included; the live ProjectContainers fills it.
+      Layer.provideMerge(ContainerPaths.layerServer),
       Layer.provideMerge(AgentScopeLive.layer),
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),

@@ -23,6 +23,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ContainerCallerFence from "./ContainerCallerFence.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -490,6 +491,27 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
+  }
+  // Provided by the server's MCP layer; harnesses that build toolkits alone run without it.
+  const fence = yield* Effect.serviceOption(ContainerCallerFence.ContainerCallerFence);
+  if (Option.isSome(fence)) {
+    for (const [name, handle] of Object.entries(handlers)) {
+      const tool = toolkit.tools[name];
+      const rule =
+        tool === undefined
+          ? undefined
+          : Context.getOrUndefined(tool.annotations, ContainerCallerFence.ContainerCallers);
+      const run = handle as (
+        params: unknown,
+      ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
+      handlers[name] = (params: unknown) =>
+        Effect.serviceOption(McpInvocationContext.McpInvocationContext).pipe(
+          Effect.flatMap((scope) =>
+            Option.isNone(scope) ? Effect.void : fence.value.check(scope.value, rule, params),
+          ),
+          Effect.andThen(run(params)),
+        );
+    }
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {

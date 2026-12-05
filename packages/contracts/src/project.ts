@@ -3,6 +3,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProjectContainerConfig } from "./projectContainer.ts";
 import {
   CommandId,
   ForwardCompatibleUnion,
@@ -192,6 +193,11 @@ export const Project = Schema.Struct({
   scripts: Schema.Array(ProjectScript),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),
+  container: Schema.optional(
+    Schema.NullOr(ProjectContainerConfig).annotate({
+      description: "Set for a Docker project, whose agents and terminals run in a container.",
+    }),
+  ),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
@@ -213,6 +219,12 @@ export const ProjectCreatePayload = Schema.Struct({
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
   trackedFolders: Schema.optional(ProjectAddedFolders),
+  container: Schema.optional(
+    Schema.NullOr(ProjectContainerConfig).annotate({
+      description:
+        "Makes it a Docker project: agents and terminals run in a container with the project folder mounted at the same path. Omit or null for a host project.",
+    }),
+  ),
 });
 export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
 
@@ -228,6 +240,12 @@ export const ProjectUpdatePayload = Schema.Struct({
   trackedFolders: Schema.optional(
     ProjectAddedFolders.annotate({
       description: "Extra folders by absolute path. Replaces the whole list.",
+    }),
+  ),
+  container: Schema.optional(
+    Schema.NullOr(ProjectContainerConfig).annotate({
+      description:
+        "Docker container settings; replaces the old ones. null turns it back into a host project. The folder stays where it is.",
     }),
   ),
   pinned: Schema.optional(Schema.Boolean),

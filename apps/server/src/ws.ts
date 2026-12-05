@@ -252,6 +252,7 @@ import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
+import * as ProjectContainers from "./container/ProjectContainers.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
@@ -1657,6 +1658,7 @@ export const layerWsRpc = (
       const sourceControlRepositories =
         yield* SourceControlRepositoryService.SourceControlRepositoryService;
       const sourceControlSignIn = yield* SourceControlSignIn.SourceControlSignIn;
+      const projectContainers = yield* ProjectContainers.ProjectContainers;
       const withPullRequestViewer = pullRequests.withRoutingCredential;
       // The panel's reads for a pull request the user opened go out during a rate-limit pause.
       const openedPullRequestRead = Effect.provideService(SourceControlRateLimit.Interactive, true);
@@ -3233,6 +3235,23 @@ export const layerWsRpc = (
         [WS_METHODS.projectCloneRetry]: (input) =>
           projectCloneTracker.retry(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
         [WS_METHODS.subscribeProjectClones]: () => projectCloneTracker.stream,
+        [WS_METHODS.projectContainerDockerStatus]: () => projectContainers.dockerStatus,
+        [WS_METHODS.projectContainerStart]: (input) => projectContainers.start(input.projectId),
+        [WS_METHODS.projectContainerStop]: (input) => projectContainers.stop(input.projectId),
+        [WS_METHODS.projectContainerRebuild]: (input) => projectContainers.rebuild(input.projectId),
+        [WS_METHODS.projectContainerGitHubSignInStart]: (input) =>
+          projectContainers.gitHubSignInStart(input.projectId),
+        [WS_METHODS.projectContainerGitHubSignInWait]: (input) =>
+          projectContainers.gitHubSignInWait(input.projectId),
+        [WS_METHODS.projectContainerGitHubSignInCancel]: (input) =>
+          projectContainers.gitHubSignInCancel(input.projectId),
+        [WS_METHODS.projectContainerGitHubSignOut]: (input) =>
+          projectContainers.gitHubSignOut(input.projectId),
+        [WS_METHODS.projectContainerListRepositories]: (input) =>
+          projectContainers.listRepositories(input),
+        [WS_METHODS.projectContainerAddRepository]: (input) =>
+          projectContainers.addRepository(input),
+        [WS_METHODS.subscribeProjectContainers]: () => projectContainers.changes,
         [WS_METHODS.sourceControlPublishRepository]: (input) =>
           sourceControlRepositories.publishRepository(input).pipe(
             // A failed push still leaves the new remote added.

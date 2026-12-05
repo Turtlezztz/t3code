@@ -59,7 +59,11 @@ import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
-import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
+import {
+  DOCKER_WORKTREES_FOLDER,
+  isFilesystemRoot,
+  managedWorktreesDirectories,
+} from "./worktreesDirectory.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
@@ -683,9 +687,26 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.orElseSucceed(() => false)),
       );
     });
+    const hasGit = (folder: string) =>
+      fs.exists(path.join(folder, ".git")).pipe(Effect.orElseSucceed(() => false));
+    // A Docker project's sit one level deeper: <root>/docker/<project>/<repository>/<branch>.
+    const projectDirectories = Effect.fnUntraced(function* (root: string) {
+      const found: string[] = [];
+      for (const directory of yield* directories(root, root)) {
+        if (path.basename(directory) !== DOCKER_WORKTREES_FOLDER || (yield* hasGit(directory))) {
+          found.push(directory);
+          continue;
+        }
+        for (const projectFolder of yield* directories(directory, root)) {
+          if (yield* hasGit(projectFolder)) found.push(projectFolder);
+          else found.push(...(yield* directories(projectFolder, root)));
+        }
+      }
+      return found;
+    });
     for (const root of roots) {
       // Worktrees can be <root>/<repository>/<branch> or explicitly <root>/<name>.
-      for (const projectDirectory of yield* directories(root, root)) {
+      for (const projectDirectory of yield* projectDirectories(root)) {
         yield* Effect.gen(function* () {
           if (referenced.has(pathKey(projectDirectory))) return;
           const gitPath = path.join(projectDirectory, ".git");

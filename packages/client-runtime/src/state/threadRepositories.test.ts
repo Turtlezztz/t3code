@@ -20,6 +20,7 @@ import {
   repositoryCheckpointScopeIds,
   repositoryFilePath,
   repositorySectionForPath,
+  resolveWorkspaceScopeSelection,
   resolveWorktreeRepositorySelection,
   rewindFileRestore,
   THREAD_REPOSITORY_SECTIONS_VISIBLE,
@@ -31,7 +32,10 @@ import {
   unpinThreadRepository,
   turnChanges,
   turnDiffSections,
+  toggleWorkspaceScope,
   turnHasChanges,
+  workspaceScopeChoices,
+  workspaceScopeLabel,
   worktreeRepositoryChoices,
 } from "./threadRepositories.ts";
 
@@ -689,5 +693,83 @@ describe("turnDiffSections", () => {
     expect(repositorySectionForPath(sections, "../shared/x.ts")?.path).toBe("x.ts");
     expect(repositorySectionForPath(sections, "README.md")).toBeNull();
     expect(repositorySectionForPath(sections, "apiary/x.ts")).toBeNull();
+  });
+});
+
+describe("workspace scope of a thread in the project folder", () => {
+  const choices = workspaceScopeChoices({
+    projectRoot: "/work",
+    folders: [
+      { path: "/work", name: "work", state: "plain" },
+      { path: "/work/api", name: "api", state: "git" },
+      { path: "/work/docs", name: "docs", state: "plain" },
+      { path: "/work/gone", name: "gone", state: "missing" },
+      { path: "/shared/web", name: "web", state: "git" },
+    ],
+  });
+
+  it("offers every tracked folder on disk, Git or not, but not the project folder", () => {
+    expect(choices).toEqual([
+      { repositoryPath: "/work/api", name: "api", relativePath: "api" },
+      { repositoryPath: "/work/docs", name: "docs", relativePath: "docs" },
+      { repositoryPath: "/shared/web", name: "web" },
+    ]);
+  });
+
+  it("keeps the order folders were picked in, so the first stays the cwd", () => {
+    const picked = toggleWorkspaceScope(
+      toggleWorkspaceScope([], "/shared/web", true),
+      "/work/api",
+      true,
+    );
+    expect(picked).toEqual(["/shared/web", "/work/api"]);
+    expect(toggleWorkspaceScope(picked, "/shared/web", false)).toEqual(["/work/api"]);
+    expect(toggleWorkspaceScope(picked, "/shared/web", true)).toEqual(["/work/api", "/shared/web"]);
+  });
+
+  it("names the whole project or container, one folder, or the first and a count", () => {
+    expect(
+      resolveWorkspaceScopeSelection({ choices, chosen: undefined, container: false }),
+    ).toEqual({
+      selected: [],
+      label: "Whole project",
+      strategyRepositories: undefined,
+    });
+    expect(
+      resolveWorkspaceScopeSelection({ choices, chosen: undefined, container: true }).label,
+    ).toBe("Whole container");
+    expect(
+      resolveWorkspaceScopeSelection({ choices, chosen: ["/work/docs"], container: false }),
+    ).toEqual({
+      selected: ["/work/docs"],
+      label: "docs",
+      strategyRepositories: [{ path: "/work/docs" }],
+    });
+    expect(
+      resolveWorkspaceScopeSelection({
+        choices,
+        chosen: ["/shared/web", "/work/api", "/work/docs"],
+        container: false,
+      }).label,
+    ).toBe("web +2");
+  });
+
+  it("drops a chosen folder the project no longer has once its folders are known", () => {
+    expect(
+      resolveWorkspaceScopeSelection({ choices, chosen: ["/work/gone"], container: false }),
+    ).toMatchObject({ selected: [], label: "Whole project", strategyRepositories: undefined });
+    // Still loading: the choice stands.
+    expect(
+      resolveWorkspaceScopeSelection({ choices: null, chosen: ["/work/gone"], container: false })
+        .selected,
+    ).toEqual(["/work/gone"]);
+    // A started thread's scope is named from the project's folders, else from its path.
+    expect(
+      workspaceScopeLabel({
+        selected: ["/elsewhere/tools", "/work/api"],
+        folders: [],
+        container: false,
+      }),
+    ).toBe("tools +1");
   });
 });

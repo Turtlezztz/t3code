@@ -613,6 +613,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "docker-experimental-distros",
+    title: msg("Experimental Docker distros"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [
+      msg("beta docker container project distro debian fedora arch linux alpine image"),
+    ],
+  },
+  {
     id: "worktree-fast-checkout",
     title: msg("Fast worktree checkout"),
     to: "/settings/labs",

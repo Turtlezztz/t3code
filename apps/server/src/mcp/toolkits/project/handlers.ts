@@ -74,10 +74,12 @@ function worktreeCheckHint(
     | ThreadLaunch.ThreadLaunchBranchConflictError
     | ThreadLaunch.ThreadLaunchNotRepositoryError
     | TaskFolderError,
-  strategy: { readonly startFromOrigin?: boolean | undefined },
+  strategy: { readonly type: string; readonly startFromOrigin?: boolean | undefined },
 ) {
   if (error._tag === "TaskFolderError")
-    return "Pass `repositories` paths from the project's tracked Git folders.";
+    return strategy.type === "root"
+      ? "Pass `repositories` paths from the project's tracked folders, or omit them for the whole project."
+      : "Pass `repositories` paths from the project's tracked Git folders.";
   if (error._tag === "ThreadLaunchNotRepositoryError")
     return `Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.`;
   if (error._tag === "ThreadLaunchBranchExistsError")
@@ -417,7 +419,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               }
             : requestedStrategy;
         // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
-        if (!replaying && strategy?.type === "worktree")
+        if (
+          !replaying &&
+          (strategy?.type === "worktree" ||
+            (strategy?.type === "root" && (strategy.repositories ?? []).length > 0))
+        )
           yield* ThreadLaunch.ThreadLaunchService.pipe(
             Effect.flatMap((launches) =>
               launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
@@ -671,13 +677,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           if (
             (input.scripts?.length ?? 0) > 0 ||
             (input.trackedFolders?.length ?? 0) > 0 ||
+            input.container != null ||
             input.createWorkspaceRootIfMissing !== undefined ||
             (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
           )
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message:
-                "A project started from its title takes only a title; set scripts or defaultModelSelection afterwards with t3_project_update.",
+                "A project started from its title takes only a title; set scripts, defaultModelSelection or container afterwards with t3_project_update.",
             });
           const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
           const created = yield* folders

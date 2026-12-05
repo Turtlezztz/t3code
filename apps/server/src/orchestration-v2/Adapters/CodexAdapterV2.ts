@@ -107,6 +107,7 @@ import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -144,7 +145,15 @@ import {
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
+import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
+import {
+  containerAgentCommand,
+  containerAgentEnvironment,
+  containerMcpUrl,
+  killContainerExec,
+} from "../../provider/containerAgent.ts";
+import * as ProcessRunner from "../../processRunner.ts";
+import type { ContainerExecTarget } from "@t3tools/provider-core/server/ContainerExec";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -971,15 +980,20 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
         ? runtimeModeDefaults.sandboxPolicy
         : yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy);
     const extraRoots = input.runtimePolicy.workspace?.extraRoots ?? [];
-    const sandboxPolicy =
-      baseSandboxPolicy?.type === "workspaceWrite" && extraRoots.length > 0
-        ? {
-            ...baseSandboxPolicy,
-            writableRoots: [
-              ...new Set([...(baseSandboxPolicy.writableRoots ?? []), ...extraRoots]),
-            ],
-          }
-        : baseSandboxPolicy;
+    // Codex's Linux sandbox needs user namespaces, which Docker's default seccomp profile denies,
+    // so every sandboxed command would fail there. The container is the boundary instead; the
+    // approval policy still decides what asks first.
+    const sandboxPolicy: CodexSchema.V2TurnStartParams__SandboxPolicy | null =
+      input.runtimePolicy.container !== undefined
+        ? { type: "dangerFullAccess" }
+        : baseSandboxPolicy?.type === "workspaceWrite" && extraRoots.length > 0
+          ? {
+              ...baseSandboxPolicy,
+              writableRoots: [
+                ...new Set([...(baseSandboxPolicy.writableRoots ?? []), ...extraRoots]),
+              ],
+            }
+          : baseSandboxPolicy;
     const selectedEffort = codexReasoningEffort(input.models ?? [], input.modelSelection);
     const effort =
       selectedEffort === undefined ? undefined : yield* decodeTurnReasoningEffort(selectedEffort);
@@ -1762,6 +1776,8 @@ function codexThreadRuntimeParams(input: {
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
+  /** The container the app-server runs in: loopback MCP URLs must reach the host from there. */
+  readonly container?: ContainerExecTarget | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1772,7 +1788,7 @@ function codexThreadRuntimeParams(input: {
     mcpSession === undefined
       ? undefined
       : {
-          url: mcpSession.endpoint,
+          url: containerMcpUrl(input.container, mcpSession.endpoint),
           tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
@@ -1803,7 +1819,7 @@ function codexThreadRuntimeParams(input: {
         : {
             // Override only T3's servers so launch-argument MCP servers survive;
             // the user's servers go in the same way, one key each.
-            ...codexUserMcpServers(tools.servers),
+            ...codexUserMcpServers(tools.servers, input.container),
             [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
               ...t3Server,
               disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1832,6 +1848,7 @@ function codexThreadRuntimeParams(input: {
 /** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
+  container: ContainerExecTarget | undefined,
 ): Record<string, Schema.Json> {
   return Object.fromEntries(
     servers.map((server) => [
@@ -1843,7 +1860,7 @@ function codexUserMcpServers(
             env: mcpServerVariableRecord(server.transport.env),
           }
         : {
-            url: server.transport.url,
+            url: containerMcpUrl(container, server.transport.url),
             http_headers: mcpServerVariableRecord(server.transport.headers),
             ...(server.transport.oauth === undefined
               ? {}
@@ -1884,6 +1901,8 @@ const decodeCodexChildThread = Schema.decodeUnknownEffect(
 
 // Without a deadline the spawner waits indefinitely for a process that ignores SIGTERM.
 const CODEX_APP_SERVER_FORCE_KILL_AFTER = "2 seconds";
+// What a Codex in a container reads from the host's own environment (instance variables always go).
+const CODEX_CONTAINER_ENV_PREFIXES = ["OPENAI_", "CODEX_", "T3CODE_"];
 
 export const makeCodexAppServerSpawnCommand = Effect.fn(
   "CodexAdapterV2.makeCodexAppServerSpawnCommand",
@@ -2093,10 +2112,82 @@ export const layerAppServerClientFactory: Layer.Layer<
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    const processRunner = yield* ProcessRunner.make();
+    const hostEnvironment = yield* HostProcess.Environment;
+
+    // One app-server per session, which a Docker project's threads get to themselves, so its
+    // command, CODEX_HOME and end are those of the container.
+    const spawnInContainer = Effect.fnUntraced(function* (
+      input: Parameters<CodexAppServerClientFactoryShape["open"]>[0],
+      target: ContainerExecTarget,
+    ) {
+      const scope = yield* Scope.Scope;
+      const execId = `codex-${input.providerSessionId.replace(/[^\w.-]/g, "_")}-${yield* Clock.currentTimeMillis}`;
+      const exec = containerAgentCommand({
+        target,
+        // The project image puts `codex` on PATH. Strict-config launch arguments are not
+        // version-probed here: the probe would run the host's binary.
+        command: "codex",
+        args: codexAppServerArgs(
+          resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
+        ),
+        // Threads send their own cwd; the app-server itself starts in the container's home.
+        cwd: undefined,
+        environment: containerAgentEnvironment({
+          target,
+          environment: codexAppServerEnvironment(input.environment),
+          hostEnvironment,
+          agentPrefixes: CODEX_CONTAINER_ENV_PREFIXES,
+        }),
+        hostEnvironment,
+        execId,
+      });
+      // Added before the spawn, so it runs after the Docker CLI is gone: that leaves the exec running.
+      yield* Scope.addFinalizer(
+        scope,
+        killContainerExec(processRunner, target, execId, hostEnvironment),
+      );
+      return yield* spawner.spawn(
+        ChildProcess.make(exec.command, exec.args, {
+          env: exec.env,
+          extendEnv: false,
+          forceKillAfter: CODEX_APP_SERVER_FORCE_KILL_AFTER,
+        }),
+      );
+    });
 
     return CodexAppServerClientFactory.of({
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
+        const container = input.runtimePolicy.container;
+        if (container !== undefined) {
+          const handle = yield* spawnInContainer(input, container).pipe(
+            Effect.provideService(Scope.Scope, scope),
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver: CODEX_PROVIDER,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                }),
+            ),
+          );
+          const protocolLogger = makeCodexAppServerProtocolLogger({
+            nativeEventLogger,
+            providerSessionId: input.providerSessionId,
+          });
+          const context = yield* Layer.build(
+            CodexClient.layerChildProcess(
+              handle,
+              protocolLogger === undefined
+                ? {}
+                : { logIncoming: true, logOutgoing: true, logger: protocolLogger },
+            ),
+          );
+          return yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
+            Effect.provide(context),
+          );
+        }
         const environment = {
           ...codexAppServerEnvironment(input.environment),
           ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
@@ -2257,6 +2348,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
+    runsInContainers: true,
     checksVersionAtHandshake: adapterOptions.compatibility !== undefined,
     getCapabilities: Effect.fn("CodexAdapterV2.getCapabilities")(function () {
       return Effect.succeed(CodexProviderCapabilitiesV2);
@@ -2267,8 +2359,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
         const scope = yield* Scope.Scope;
+        const container = input.runtimePolicy.container;
+        const threadRuntimeParams = (
+          params: Omit<Parameters<typeof codexThreadRuntimeParams>[0], "container">,
+        ) => codexThreadRuntimeParams({ ...params, container });
+        // The managed ChatGPT runtime calls back into this server over a host-only socket and
+        // keeps a shadow home on the host; a container uses the plain login in its CODEX_HOME.
         const resolvedRuntime =
-          adapterOptions.resolveRuntime === undefined
+          adapterOptions.resolveRuntime === undefined || container !== undefined
             ? undefined
             : yield* adapterOptions.resolveRuntime.pipe(
                 Effect.mapError(
@@ -8402,7 +8500,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               pinnedStdioMcpServers.delete(threadId);
               yield* resumeNativeThread(threadId, stdioMcpServers, {
                 excludeTurns: true,
-                ...codexThreadRuntimeParams({
+                ...threadRuntimeParams({
                   threadId: turnInput.threadId,
                   mcpSession,
                   stdioMcpServers,
@@ -8664,7 +8762,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.flatMap(([mcpSession, stdioMcpServers]) =>
                   resumeNativeThread(threadId, stdioMcpServers, {
                     excludeTurns: true,
-                    ...codexThreadRuntimeParams({
+                    ...threadRuntimeParams({
                       threadId: providerThread.appThreadId,
                       mcpSession,
                       stdioMcpServers,
@@ -8847,7 +8945,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.flatMap(([mcpSession, stdioMcpServers, models]) =>
                 client
                   .request("thread/start", {
-                    ...codexThreadRuntimeParams({
+                    ...threadRuntimeParams({
                       threadId: threadInput.threadId,
                       mcpSession,
                       stdioMcpServers,
@@ -8898,7 +8996,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
               const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
                 excludeTurns: true,
-                ...codexThreadRuntimeParams({
+                ...threadRuntimeParams({
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   stdioMcpServers,
@@ -10035,7 +10133,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 const stdioMcpServers = yield* readStdioMcpServers(undefined);
                 yield* resumeNativeThread(threadId, stdioMcpServers, {
                   excludeTurns: true,
-                  ...codexThreadRuntimeParams({
+                  ...threadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     stdioMcpServers,
@@ -10088,7 +10186,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 threadId,
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
-                ...codexThreadRuntimeParams({
+                ...threadRuntimeParams({
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   stdioMcpServers,

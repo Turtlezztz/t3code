@@ -49,6 +49,8 @@ it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemor
         assert.deepStrictEqual(project?.defaultModelSelection, modelSelection);
         // Events from before tracked folders have no list.
         assert.deepStrictEqual(project?.trackedFolders, []);
+        // Events from before Docker projects make a host project.
+        assert.isNull(project?.container);
       }),
     );
 
@@ -96,6 +98,76 @@ it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemor
         assert.strictEqual(project?.pinnedAt, at);
         assert.strictEqual(project?.archivedAt, at);
         assert.deepStrictEqual(project?.trackedFolders, trackedFolders);
+      }),
+    );
+
+    it.effect("keeps a project's container until an update replaces or clears it", () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const projectId = ProjectId.make("project-container");
+        const at = "2026-03-24T00:00:00.000Z";
+        const event = { aggregateKind: "project", aggregateId: projectId, occurredAt: at } as const;
+        const meta = { commandId: null, causationEventId: null, correlationId: null, metadata: {} };
+        const container = {
+          distro: "ubuntu",
+          architecture: "arm64",
+          publishedPorts: [3000],
+        } as const;
+        const read = () =>
+          Effect.all({
+            row: projects.get(projectId).pipe(Effect.map(Option.getOrNull)),
+            shell: projects.getShell(projectId).pipe(Effect.map(Option.getOrNull)),
+          });
+        yield* projects.apply({
+          ...event,
+          ...meta,
+          sequence: 1,
+          eventId: EventId.make("event-container-created"),
+          type: "project.created",
+          payload: {
+            projectId,
+            title: "Docker",
+            workspaceRoot: "/tmp/project-container",
+            defaultModelSelection: null,
+            scripts: [],
+            container,
+            createdAt: at,
+            updatedAt: at,
+          },
+        });
+        let current = yield* read();
+        assert.deepStrictEqual(current.row?.container, container);
+        assert.deepStrictEqual(current.shell?.container, container);
+        yield* projects.apply({
+          ...event,
+          ...meta,
+          sequence: 2,
+          eventId: EventId.make("event-container-renamed"),
+          type: "project.meta-updated",
+          payload: { projectId, title: "Renamed", updatedAt: at },
+        });
+        assert.deepStrictEqual((yield* read()).row?.container, container);
+        const replaced = { distro: "debian", architecture: "native" } as const;
+        yield* projects.apply({
+          ...event,
+          ...meta,
+          sequence: 3,
+          eventId: EventId.make("event-container-replaced"),
+          type: "project.meta-updated",
+          payload: { projectId, container: replaced, updatedAt: at },
+        });
+        assert.deepStrictEqual((yield* read()).row?.container, replaced);
+        yield* projects.apply({
+          ...event,
+          ...meta,
+          sequence: 4,
+          eventId: EventId.make("event-container-cleared"),
+          type: "project.meta-updated",
+          payload: { projectId, container: null, updatedAt: at },
+        });
+        current = yield* read();
+        assert.isNull(current.row?.container);
+        assert.isNull(current.shell?.container);
       }),
     );
 

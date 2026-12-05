@@ -4,7 +4,7 @@ import {
 } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import type { SourceControlProviderKind } from "@t3tools/contracts";
-import { FolderGit2Icon, LinkIcon } from "lucide-react";
+import { ContainerIcon, FolderGit2Icon, LinkIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { T, useGT } from "gt-react";
 
@@ -149,6 +149,37 @@ export function NewProjectSummary(props: {
                 ? gt`Goes in ${{ root: String(props.projectsRoot) }}`
                 : gt`Goes in ${{ root: String(props.projectsRoot) }} on ${{ environment }}`}
           </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The Docker project being made, above each step of its flow. */
+export function DockerProjectSummary(props: {
+  readonly title: string;
+  readonly description: ReactNode;
+  /** Why the project cannot be made as it stands, e.g. Docker is not running. */
+  readonly problem?: string | null;
+  readonly hint?: ReactNode;
+}) {
+  return (
+    <div className="p-2 pb-0">
+      <div className="flex min-h-8 items-center gap-2 rounded-sm px-2 py-1.5">
+        <CommandPaletteTitleIcon>
+          <ContainerIcon className={ITEM_ICON_CLASS} />
+        </CommandPaletteTitleIcon>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-foreground text-sm">{props.title}</span>
+          <span className="truncate text-muted-foreground/85 text-xs">{props.description}</span>
+          {props.hint ? (
+            <span className="mt-1 text-muted-foreground/85 text-xs">{props.hint}</span>
+          ) : null}
+          {props.problem ? (
+            <span role="alert" className="mt-1 text-destructive text-xs">
+              {props.problem}
+            </span>
+          ) : null}
         </span>
       </div>
     </div>

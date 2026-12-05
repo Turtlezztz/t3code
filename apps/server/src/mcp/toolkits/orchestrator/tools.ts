@@ -44,6 +44,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -87,7 +88,8 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   .annotate(Tool.Title, "Get orchestration capabilities")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const DelegateTaskTool = Tool.make("delegate_task", {
   description:
@@ -101,7 +103,17 @@ const DelegateTaskTool = Tool.make("delegate_task", {
   .annotate(Tool.Title, "Delegate a child task")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "delegate tasks",
+      (params: OrchestratorMcpDelegateTaskInput) => ({
+        projects: [params.target?.projectId],
+        environments: [params.target?.environmentId],
+      }),
+    ),
+  );
 
 const TaskStatusTool = Tool.make("task_status", {
   description:
@@ -116,7 +128,8 @@ const TaskStatusTool = Tool.make("task_status", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const TaskCancelTool = Tool.make("task_cancel", {
   description:
@@ -129,7 +142,8 @@ const TaskCancelTool = Tool.make("task_cancel", {
 })
   .annotate(Tool.Title, "Cancel delegated task")
   .annotate(Tool.Destructive, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const WorkflowStopTool = Tool.make("t3_workflow_stop", {
   description:
@@ -144,7 +158,11 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
   dependencies,
 })
   .annotate(Tool.Title, "Stop a workflow")
-  .annotate(Tool.Destructive, true);
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject("stop workflows in threads", ContainerCallerFence.threadParams),
+  );
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
@@ -170,7 +188,8 @@ const BackgroundWaitTool = Tool.make("t3_background_wait", {
   .annotate(Tool.Destructive, false)
   // Claude Code defers MCP tools behind ToolSearch; agents that call this without loading guess `taskId`.
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutBackgroundWait);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutBackgroundWait)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const ScheduleTaskTool = Tool.make("schedule_task", {
   description:
@@ -183,7 +202,18 @@ const ScheduleTaskTool = Tool.make("schedule_task", {
 })
   .annotate(Tool.Title, "Schedule a task")
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "schedule tasks",
+      (params: OrchestratorMcpSaveScheduledTaskInput) => ({
+        projects: [params.projectId],
+        scheduledTasks: [params.scheduledTaskId],
+        environments: [params.environmentId],
+      }),
+    ),
+  );
 
 const ListScheduledTasksTool = Tool.make("list_scheduled_tasks", {
   parameters: OrchestratorMcpListScheduledTasksInput,
@@ -197,7 +227,8 @@ const ListScheduledTasksTool = Tool.make("list_scheduled_tasks", {
   .annotate(Tool.Title, "List scheduled tasks")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
   description:
@@ -209,7 +240,17 @@ const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
   dependencies,
 })
   .annotate(Tool.Title, "Delete a scheduled task")
-  .annotate(Tool.Destructive, true);
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "delete scheduled tasks",
+      (params: OrchestratorMcpDeleteScheduledTaskInput) => ({
+        scheduledTasks: [params.scheduledTaskId],
+        environments: [params.environmentId],
+      }),
+    ),
+  );
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
@@ -224,7 +265,11 @@ const RequestSecretTool = Tool.make("request_secret", {
   .annotate(Tool.Destructive, false)
   // Claude Code defers MCP tools behind ToolSearch; agents that never load this one ask in chat.
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("ask the user for secrets"),
+  );
 
 const CreateThreadsTool = Tool.make("create_threads", {
   description:
@@ -238,7 +283,17 @@ const CreateThreadsTool = Tool.make("create_threads", {
   .annotate(Tool.Title, "Create T3 threads")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "create threads",
+      (params: OrchestratorMcpCreateThreadsInput) => ({
+        projects: params.threads.map((thread) => thread.target?.projectId),
+        environments: params.threads.map((thread) => thread.target?.environmentId),
+      }),
+    ),
+  );
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
@@ -252,7 +307,8 @@ const ThreadListTool = Tool.make("t3_thread_list", {
   .annotate(Tool.Title, "List T3 threads")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
@@ -267,7 +323,8 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   .annotate(Tool.Strict, true)
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const ThreadUpdateTool = Tool.make("t3_thread_update", {
   description:
@@ -284,7 +341,11 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 })
   .annotate(Tool.Title, "Update T3 thread metadata")
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.Idempotent, false);
+  .annotate(Tool.Idempotent, false)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject("rename threads", ContainerCallerFence.threadParams),
+  );
 
 const ThreadSendTool = Tool.make("t3_thread_send", {
   description:
@@ -297,7 +358,11 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
 })
   .annotate(Tool.Title, "Send to a T3 thread")
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject("message threads", ContainerCallerFence.threadParams),
+  );
 
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
   description:
@@ -311,7 +376,8 @@ const ThreadWaitTool = Tool.make("t3_thread_wait", {
   .annotate(Tool.Title, "Wait for a T3 thread")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const ThreadInterruptTool = Tool.make("t3_thread_interrupt", {
   description:
@@ -323,7 +389,11 @@ const ThreadInterruptTool = Tool.make("t3_thread_interrupt", {
   dependencies,
 })
   .annotate(Tool.Title, "Interrupt a T3 thread")
-  .annotate(Tool.Destructive, true);
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject("interrupt threads", ContainerCallerFence.threadParams),
+  );
 
 const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
   description:
@@ -337,7 +407,11 @@ const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
   .annotate(Tool.Title, "Ask to move this thread to a linked environment")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("move threads to another environment"),
+  );
 
 const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   description:
@@ -351,7 +425,8 @@ const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const EnvironmentLinkTool = Tool.make("t3_environment_link", {
   description:
@@ -365,7 +440,8 @@ const EnvironmentLinkTool = Tool.make("t3_environment_link", {
   .annotate(Tool.Title, "Link another environment")
   .annotate(Tool.Destructive, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.host("link environments"));
 
 const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   description:
@@ -379,7 +455,11 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   .annotate(Tool.Title, "Forget a linked environment")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("unlink environments"),
+  );
 
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,

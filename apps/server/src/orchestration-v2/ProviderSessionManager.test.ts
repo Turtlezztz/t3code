@@ -1272,6 +1272,91 @@ it.effect("rejects a persisted native thread when its instance now uses a differ
   }),
 );
 
+it.effect("refuses a Docker project session for an adapter that cannot run in its container", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadId = ThreadId.make("thread-docker-project-unsupported");
+      const failure = yield* manager
+        .open({
+          threadId,
+          providerSessionId: yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          }),
+          modelSelection,
+          runtimePolicy: {
+            ...runtimePolicy,
+            container: {
+              dockerPath: "docker",
+              containerName: "t3code-project-test",
+              user: "1000:1000",
+              home: "/container-home",
+              claudeConfigDir: "/logins/claude",
+              codexHome: "/logins/codex",
+              loopbackHost: "host.docker.internal",
+            },
+          },
+        })
+        .pipe(Effect.flip);
+
+      assert.instanceOf(failure, ProviderSessionManager.ProviderSessionOpenError);
+      assert.equal(failure.cause, ProviderSessionManager.PROVIDER_UNSUPPORTED_IN_CONTAINER);
+      // Refused before the adapter could start anything on the host.
+      assert.equal((yield* Ref.get(state)).openCount, 0);
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+  }),
+);
+
+it.effect("closes a thread's session opened on the host once its project runs in a container", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadId = ThreadId.make("thread-project-moved-into-container");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+
+      const failure = yield* manager
+        .open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: {
+            ...runtimePolicy,
+            container: {
+              dockerPath: "docker",
+              containerName: "t3code-project-test",
+              user: "1000:1000",
+              home: "/container-home",
+              claudeConfigDir: "/logins/claude",
+              codexHome: "/logins/codex",
+              loopbackHost: "host.docker.internal",
+            },
+          },
+        })
+        .pipe(Effect.flip);
+
+      assert.instanceOf(failure, ProviderSessionManager.ProviderSessionOpenError);
+      assert.equal(
+        failure.cause,
+        ProviderSessionManager.movedSessionMessage(null, "t3code-project-test"),
+      );
+      assert.include(String(failure.cause), "start a new thread");
+      // The host process is gone, not left running beside the container.
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+  }),
+);
+
 it.effect("ProviderSessionManagerV2 closes every live session for a provider instance", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
@@ -23,6 +24,7 @@ import { checkProjectAccess, reportProjectFailure } from "../../hooks/useProject
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../state/filesystem";
+import { projectContainerEnvironment } from "../../state/projectContainers";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
@@ -30,6 +32,7 @@ import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { getEnvironmentBrowsePlatform } from "../CommandPalette.logic";
 import { resolveTrackedFolderInput, trackedFolderDisplayPath } from "./trackedFolders.logic";
+import { AddContainerRepositoryDialog } from "./AddContainerRepositoryDialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -104,6 +107,12 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
   });
   const [isSaving, setIsSaving] = useState(false);
   const [isAddingFolder, setIsAddingFolder] = useState(false);
+  // A Docker project clones into its folder; a folder from elsewhere is mounted at its own path.
+  const isDockerProject = member.container != null;
+  const canAddRepository = useAtomValue(
+    projectContainerEnvironment.addRepository.permissionAtom(environmentId),
+  );
+  const [isAddingRepository, setIsAddingRepository] = useState(false);
   // A save builds on the listed folders, so it waits for the list that follows the last one.
   const disabled = !canEdit || !isConnected || isSaving || listQuery.isPending;
   const gt = useGT();
@@ -148,23 +157,48 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
         title={member.environmentLabel ?? gt`Environment`}
         description={member.workspaceRoot}
         control={
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={disabled || folders.length >= PROJECT_TRACKED_FOLDERS_MAX}
-            onClick={() => setIsAddingFolder(true)}
-          >
-            <PlusIcon className="size-3.5" />
-            <T>Add folder</T>
-          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {isDockerProject ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canAddRepository || !isConnected || isAddingRepository}
+                onClick={() => setIsAddingRepository(true)}
+              >
+                <PlusIcon className="size-3.5" />
+                <T>Add repository</T>
+              </Button>
+            ) : null}
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={disabled || folders.length >= PROJECT_TRACKED_FOLDERS_MAX}
+              onClick={() => setIsAddingFolder(true)}
+            >
+              <PlusIcon className="size-3.5" />
+              <T>Add folder</T>
+            </Button>
+          </div>
         }
       />
+      {isDockerProject ? (
+        <p className="px-3 pb-2 text-xs text-muted-foreground sm:px-4">
+          <T>An added folder is shared with the container the next time the container starts.</T>
+        </p>
+      ) : null}
       {folders.length === 0 ? (
         <p className="px-3 py-2 text-base text-muted-foreground sm:px-4 sm:text-sm">
-          <T>
-            Repositories inside this folder are part of the project as soon as they are there. Add a
-            folder to bring in one from somewhere else.
-          </T>
+          {isDockerProject ? (
+            <T>
+              Repositories inside this folder are part of the project as soon as they are there. Add
+              a repository to clone one into it, or a folder to bring in one from somewhere else.
+            </T>
+          ) : (
+            <T>
+              Repositories inside this folder are part of the project as soon as they are there. Add
+              a folder to bring in one from somewhere else.
+            </T>
+          )}
         </p>
       ) : (
         folders.map((folder) => (
@@ -237,6 +271,14 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
         <p role="alert" className="px-3 py-2 text-xs text-warning-foreground sm:px-4">
           {listQuery.error}
         </p>
+      ) : null}
+      {isAddingRepository ? (
+        <AddContainerRepositoryDialog
+          environmentId={environmentId}
+          projectId={member.id}
+          onAdded={listQuery.refresh}
+          onClose={() => setIsAddingRepository(false)}
+        />
       ) : null}
       {isAddingFolder ? (
         <AddTrackedFolderDialog

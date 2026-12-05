@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import { WorkflowRun, WorkflowRunStatus, WorkflowStep } from "../../../workflows/WorkflowStore.ts";
@@ -74,6 +75,17 @@ const WorkflowTool = Tool.make("t3_workflow", {
   .annotate(Tool.Destructive, true)
   // Outside clients and the CLI drive workflows. An agent in a thread reaches them through the
   // CLI, so the tool costs no thread any context.
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.inProject(
+      "start or change workflow runs",
+      (params: { readonly action: string }) => ({
+        refused: (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(params.action)
+          ? undefined
+          : "start, change or read the hooks of workflow runs",
+      }),
+    ),
+  );
 
 export const WorkflowToolkit = Toolkit.make(WorkflowTool);

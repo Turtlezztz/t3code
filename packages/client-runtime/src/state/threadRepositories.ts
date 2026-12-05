@@ -724,6 +724,102 @@ export function resolveWorktreeRepositorySelection(
   };
 }
 
+/**
+ * The tracked folders a new project-folder thread can be limited to: every one still on disk, Git
+ * or not, in the project's order, but never the project folder itself.
+ */
+export function workspaceScopeChoices(input: {
+  readonly folders: ReadonlyArray<Pick<WorkspaceFolder, "path" | "name" | "state">>;
+  readonly projectRoot: string;
+}): ReadonlyArray<WorktreeRepositoryChoice> {
+  return input.folders.flatMap((folder) => {
+    if (folder.state === "missing") return [];
+    const relativePath = relativeFolderPath(input.projectRoot, folder.path);
+    if (relativePath === "") return [];
+    return [
+      {
+        repositoryPath: folder.path,
+        name: folder.name,
+        ...(relativePath === undefined ||
+        !isRelativePathInsideFolder(relativePath, input.projectRoot)
+          ? {}
+          : { relativePath }),
+      },
+    ];
+  });
+}
+
+export interface WorkspaceScopeSelection {
+  /** Chosen tracked paths in the order they were chosen; the first is the thread's cwd. */
+  readonly selected: ReadonlyArray<string>;
+  /** Short text for the control: the whole project, one folder, or the first and a count. */
+  readonly label: string;
+  /** What the launch sends as `workspaceStrategy.repositories`; undefined for the whole project. */
+  readonly strategyRepositories: ReadonlyArray<{ readonly path: string }> | undefined;
+}
+
+/** "Whole project", "api", or "api +2". `container` names a Docker project's whole container. */
+export function workspaceScopeLabel(
+  input: {
+    readonly selected: ReadonlyArray<string>;
+    readonly folders: ReadonlyArray<{ readonly path: string; readonly name: string }>;
+    readonly container: boolean;
+  },
+  resolve: M = mFallback,
+): string {
+  const [first] = input.selected;
+  if (first === undefined) {
+    return input.container ? resolve(msg("Whole container")) : resolve(msg("Whole project"));
+  }
+  const name =
+    input.folders.find((folder) => folder.path === first)?.name ?? (fileBasename(first) || first);
+  const others = input.selected.length - 1;
+  return others === 0 ? name : resolve(msg`${{ name }} +${{ others }}`);
+}
+
+/**
+ * Which tracked folders a new project-folder thread is limited to. Chosen paths the project no
+ * longer tracks are dropped once its folders are known; none left is the whole project.
+ */
+export function resolveWorkspaceScopeSelection(
+  input: {
+    /** Null while the project's tracked folders are still loading. */
+    readonly choices: ReadonlyArray<WorktreeRepositoryChoice> | null;
+    readonly chosen: ReadonlyArray<string> | undefined;
+    readonly container: boolean;
+  },
+  resolve: M = mFallback,
+): WorkspaceScopeSelection {
+  const known =
+    input.choices === null ? null : new Set(input.choices.map((choice) => choice.repositoryPath));
+  const selected = (input.chosen ?? []).filter((path) => known === null || known.has(path));
+  return {
+    selected,
+    label: workspaceScopeLabel(
+      {
+        selected,
+        folders: (input.choices ?? []).map((choice) => ({
+          path: choice.repositoryPath,
+          name: choice.name,
+        })),
+        container: input.container,
+      },
+      resolve,
+    ),
+    strategyRepositories: selected.length === 0 ? undefined : selected.map((path) => ({ path })),
+  };
+}
+
+/** Checks or unchecks one folder; a newly checked one goes last, so the first stays the cwd. */
+export function toggleWorkspaceScope(
+  chosen: ReadonlyArray<string>,
+  path: string,
+  checked: boolean,
+): ReadonlyArray<string> {
+  const without = chosen.filter((candidate) => candidate !== path);
+  return checked ? [...without, path] : without;
+}
+
 /** What a collapsed repository section shows; null until the first status arrives. */
 export interface RepositorySectionSummary {
   /** Null on a detached HEAD. */

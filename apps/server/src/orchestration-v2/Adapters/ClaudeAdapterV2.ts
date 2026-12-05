@@ -204,6 +204,18 @@ import * as ServerConfig from "../../config.ts";
 import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryClient.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
+import {
+  containerAgentCommand,
+  containerAgentEnvironment,
+  containerMcpUrl,
+  killContainerExec,
+  shellQuote,
+} from "../../provider/containerAgent.ts";
+import {
+  containerKillCommand,
+  type ContainerCommand,
+  type ContainerExecTarget,
+} from "@t3tools/provider-core/server/ContainerExec";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
@@ -426,14 +438,21 @@ const CLAUDE_CONVERSATION_NOT_FOUND = "No conversation found with session ID:";
 
 // fd 4 gates the launch until the server has recorded the process it is about to become.
 // The shell enters the cwd itself: as a native cwd, a mount that hangs chdir freezes the server.
-const CLAUDE_GROUP_WATCH_SCRIPT = [
-  "read -r _ <&4 || exit 1",
-  "exec 4<&-",
-  "{ trap '' TERM; read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &",
-  'cd -P -- "$1" || exit 125',
-  "shift",
-  'exec "$@" 3<&-',
-].join("\n");
+// `containerKill` runs first when the server goes away: a `docker exec` client's death leaves the agent
+// running in its container.
+const claudeGroupWatchScript = (containerKill?: ContainerCommand) =>
+  [
+    "read -r _ <&4 || exit 1",
+    "exec 4<&-",
+    `{ trap '' TERM; read -r _ <&3; ${
+      containerKill === undefined
+        ? ""
+        : `${[containerKill.command, ...containerKill.args].map(shellQuote).join(" ")}; `
+    }kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &`,
+    'cd -P -- "$1" || exit 125',
+    "shift",
+    'exec "$@" 3<&-',
+  ].join("\n");
 
 /**
  * Kill the CLI's group on exit to stop MCP grandchildren; `onExit` stops its agent scope for
@@ -448,6 +467,7 @@ export function spawnClaudeProcessGroup(
   onStderrClose: () => void = () => {},
   register?: (pid: number) => () => void,
   spawn: LaunchedChild.Spawn = LaunchedChild.spawnNative,
+  containerKill?: ContainerCommand,
 ): ClaudeSpawnedProcess & Pick<NodeChildProcess.ChildProcess, "pid" | "once"> {
   // Relative to the server's cwd, as a native cwd is; the `./` keeps CDPATH out of it.
   const cwd = options.cwd ?? ".";
@@ -455,7 +475,7 @@ export function spawnClaudeProcessGroup(
     "/bin/sh",
     [
       "-c",
-      CLAUDE_GROUP_WATCH_SCRIPT,
+      claudeGroupWatchScript(containerKill),
       "t3-claude",
       cwd.startsWith("/") ? cwd : `./${cwd}`,
       options.command,
@@ -825,6 +845,39 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
+  /** Runs the CLI inside this Docker project container instead of on the host. */
+  readonly container?: ContainerExecTarget;
+}
+
+// The project image puts a `claude` matching the SDK's version on PATH.
+const CLAUDE_CONTAINER_EXECUTABLE = "claude";
+const CLAUDE_CONTAINER_ENV_PREFIXES = ["ANTHROPIC_", "CLAUDE_", "T3CODE_"];
+
+/**
+ * Options for a CLI in the container. Host plugin folders are not mounted there, so they are
+ * left out; the folders the thread works in are mounted at the same paths and stay.
+ */
+export function claudeContainerQueryOptions<Options extends ClaudeAgentSdkQueryOptions>(
+  options: Options,
+): Options {
+  const { executableArgs: _executableArgs, plugins: _plugins, ...rest } = options;
+  return { ...rest, pathToClaudeCodeExecutable: CLAUDE_CONTAINER_EXECUTABLE } as Options;
+}
+
+/** HTTP servers on the server's loopback, T3's own included, as the container reaches them. */
+export function claudeContainerMcpServers(
+  target: ContainerExecTarget,
+  servers: ClaudeQueryOptions["mcpServers"],
+): ClaudeQueryOptions["mcpServers"] {
+  if (servers === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(servers).map(([name, server]) => [
+      name,
+      "url" in server && typeof server.url === "string"
+        ? { ...server, url: containerMcpUrl(target, server.url) }
+        : server,
+    ]),
+  );
 }
 
 export interface ClaudeAgentSdkQuerySession {
@@ -1782,8 +1835,15 @@ export const layerQueryRunner: Layer.Layer<
         ),
         Stream.toAsyncIterable,
       );
+      const container = input.container;
+      // Marks everything the CLI starts in the container, so the kill helper finds it.
+      const execId = container === undefined ? "" : `claude-${yield* random.uuidV4()}`;
       // Send MCP credentials over stdin to keep them out of SDK argv and inherited command environments.
-      const { mcpServers, ...sdkOptions } = input.options;
+      const { mcpServers: hostMcpServers, ...sdkOptions } = input.options;
+      const mcpServers =
+        container === undefined
+          ? hostMcpServers
+          : claudeContainerMcpServers(container, hostMcpServers);
       // Jobs the agent starts inherit the thread, so port discovery can attribute their servers.
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
@@ -1792,7 +1852,11 @@ export const layerQueryRunner: Layer.Layer<
           method: "getSessionMessages",
           sessionId: sdkOptions.resume,
           options: sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd },
-          environment: sdkOptions.env ?? hostEnvironment,
+          // The container's sessions live in its login folder, mounted at the same path here.
+          environment:
+            container === undefined
+              ? (sdkOptions.env ?? hostEnvironment)
+              : { ...sdkOptions.env, CLAUDE_CONFIG_DIR: container.claudeConfigDir },
         }).pipe(
           Effect.flatMap(decodeClaudeHistoryMessages),
           Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
@@ -1824,8 +1888,11 @@ export const layerQueryRunner: Layer.Layer<
       };
       // The SDK can prepend a scope wrapper to native binaries; script entries run through node.
       const binaryPath = queryOptions.pathToClaudeCodeExecutable;
+      // An agent scope groups host processes; the container is the scope of its own agents.
       const launch =
-        binaryPath === undefined || CLAUDE_SCRIPT_EXTENSIONS.some((ext) => binaryPath.endsWith(ext))
+        container !== undefined ||
+        binaryPath === undefined ||
+        CLAUDE_SCRIPT_EXTENSIONS.some((ext) => binaryPath.endsWith(ext))
           ? undefined
           : yield* agentScope.wrap({
               command: binaryPath,
@@ -1835,13 +1902,15 @@ export const layerQueryRunner: Layer.Layer<
               env: queryOptions.env,
             });
       const options =
-        launch === undefined || launch.args.length === 0
-          ? queryOptions
-          : {
-              ...queryOptions,
-              pathToClaudeCodeExecutable: launch.command,
-              executableArgs: [...launch.args, ...(queryOptions.executableArgs ?? [])],
-            };
+        container !== undefined
+          ? claudeContainerQueryOptions(queryOptions)
+          : launch === undefined || launch.args.length === 0
+            ? queryOptions
+            : {
+                ...queryOptions,
+                pathToClaudeCodeExecutable: launch.command,
+                executableArgs: [...launch.args, ...(queryOptions.executableArgs ?? [])],
+              };
       const unit = launch?.unit;
       const stopScope = unit === undefined ? undefined : () => void runFork(agentScope.stop(unit));
       // Only a CLI that fails before its first message explains itself on
@@ -1856,8 +1925,39 @@ export const layerQueryRunner: Layer.Layer<
         stderrTail = (stderrTail + text).slice(-CLAUDE_STDERR_TAIL_LENGTH);
       };
       let descendants: ReturnType<typeof trackDescendants> | undefined;
+      const spawnInContainer =
+        (target: ContainerExecTarget) => (spawnOptions: ClaudeSpawnOptions) => {
+          let stderrDone = () => {};
+          stderrClosed = new Promise((resolve) => (stderrDone = resolve));
+          const exec = containerAgentCommand({
+            target,
+            // The SDK names the host binary; the container runs its own.
+            command: CLAUDE_CONTAINER_EXECUTABLE,
+            args: [...spawnOptions.args],
+            cwd: spawnOptions.cwd,
+            environment: containerAgentEnvironment({
+              target,
+              environment: spawnOptions.env,
+              hostEnvironment,
+              agentPrefixes: CLAUDE_CONTAINER_ENV_PREFIXES,
+            }),
+            hostEnvironment,
+            execId,
+          });
+          // Process-table tracking cannot see into the container; the kill helper ends its tree.
+          return spawnClaudeProcessGroup(
+            { ...spawnOptions, command: exec.command, args: exec.args, env: exec.env },
+            () => void runFork(killContainerExec(processRunner, target, execId, hostEnvironment)),
+            appendStderr,
+            stderrDone,
+            providerProcesses.register,
+            launchChild,
+            containerKillCommand(target, execId),
+          );
+        };
       const spawnProcess =
         options.spawnClaudeCodeProcess ??
+        (container !== undefined ? spawnInContainer(container) : undefined) ??
         ((spawnOptions: ClaudeSpawnOptions) => {
           if (platform !== "win32") {
             // Node can report "exit" before it has read the stderr the CLI wrote.
@@ -6600,6 +6700,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
+    runsInContainers: true,
     getCapabilities: Effect.fn("ClaudeAdapterV2.getCapabilities")(function () {
       return Effect.succeed(ClaudeProviderCapabilitiesV2);
     }),
@@ -6622,6 +6723,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           adapterOptions.settings.binaryPath,
           adapterOptions.environment,
         );
+        // A Docker project's agent runs in its container, whose Claude sessions live in the shared
+        // login folder. It is mounted at the same path, so host reads of them use it too, and
+        // task output goes to the container's home so its tails can read it.
+        const container = input.runtimePolicy.container;
+        const sessionEnvironment: NodeJS.ProcessEnv =
+          container === undefined
+            ? adapterOptions.environment
+            : {
+                ...adapterOptions.environment,
+                CLAUDE_CONFIG_DIR: container.claudeConfigDir,
+                CLAUDE_CODE_TMPDIR: path.join(container.home, ".cache", "t3-claude-tmp"),
+              };
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const activeTurn = yield* Ref.make<ActiveClaudeTurnContext | null>(null);
         const taskOutputTails = new Map<
@@ -8647,13 +8760,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   transcriptDir,
                   agentId,
                   cursor,
-                  ...(adapterOptions.environment.CLAUDE_CONFIG_DIR === undefined
+                  ...(sessionEnvironment.CLAUDE_CONFIG_DIR === undefined
                     ? {}
                     : {
-                        configDir: path.resolve(
-                          session.cwd,
-                          adapterOptions.environment.CLAUDE_CONFIG_DIR,
-                        ),
+                        configDir: path.resolve(session.cwd, sessionEnvironment.CLAUDE_CONFIG_DIR),
                       }),
                 }).pipe(Effect.option);
               const drain = Effect.fnUntraced(function* () {
@@ -8815,7 +8925,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         ) {
           const cwd = context.input.runtimePolicy.cwd;
           if (cwd === null) return undefined;
-          const configured = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim();
+          const configured = sessionEnvironment.CLAUDE_CONFIG_DIR?.trim();
           const configDir = configured ? path.resolve(cwd, configured) : undefined;
           const projectsDir = path.join(
             configDir ?? path.join(yield* HostProcess.HomeDirectory, ".claude"),
@@ -12273,7 +12383,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               if (message.error === "authentication_failed") {
                 context.authenticationFailureMessage = claudeSignedOutMessage({
-                  configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
+                  configDir: sessionEnvironment.CLAUDE_CONFIG_DIR,
                   cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
                 });
               }
@@ -13045,7 +13155,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   Array.isArray(claudeTaskField(outputValue, "tasks"))
                 )
                   ? yield* readClaudeTaskList({
-                      environment: adapterOptions.environment,
+                      environment: sessionEnvironment,
                       cwd: context.input.runtimePolicy.cwd,
                       nativeThreadId: liveQuery.nativeThreadId,
                     }).pipe(
@@ -13294,11 +13404,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     (yield* readClaudeSettingsEnv(
                       adapterOptions.settings,
                       context.input.runtimePolicy.cwd ?? undefined,
-                      adapterOptions.environment,
+                      sessionEnvironment,
                     ).pipe(
                       Effect.provideService(FileSystem.FileSystem, fileSystem),
                       Effect.provideService(Path.Path, path),
-                    )).ANTHROPIC_BASE_URL ?? adapterOptions.environment.ANTHROPIC_BASE_URL,
+                    )).ANTHROPIC_BASE_URL ?? sessionEnvironment.ANTHROPIC_BASE_URL,
                   );
             const rewrittenVersionError =
               endpointHost === undefined
@@ -14204,7 +14314,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         });
 
         const claudeProjectsDir = Effect.gen(function* () {
-          const configuredDir = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim() ?? "";
+          const configuredDir = sessionEnvironment.CLAUDE_CONFIG_DIR?.trim() ?? "";
           return path.join(
             configuredDir.length > 0
               ? path.resolve(session.cwd, configuredDir)
@@ -14566,7 +14676,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled),
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
-              adapterOptions.environment,
+              sessionEnvironment,
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
@@ -14609,6 +14719,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   options: queryOptions,
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: reportStartupPhase,
+                  ...(container === undefined ? {} : { container }),
                 })
                 .pipe(
                   Effect.map((querySession) => ({ program, querySession })),
@@ -14682,7 +14793,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ),
             modelLedger: shouldResume ? modelLedgers.get(nativeThreadId) : new Map(),
             taskOutputRoot: claudeTaskOutputRoot(
-              adapterOptions.environment,
+              sessionEnvironment,
               path,
               resolvedTurnCwd,
               hostPlatform,
@@ -14799,7 +14910,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     ),
                   );
                   const reportedCwd = turnInput.runtimePolicy.cwd;
-                  if (!firstInit || reportedCwd === null || !adapterOptions.onSessionInit) {
+                  // A rescan probes with the host's Claude, which a Docker project does not use.
+                  if (
+                    !firstInit ||
+                    reportedCwd === null ||
+                    container !== undefined ||
+                    !adapterOptions.onSessionInit
+                  ) {
                     return handled;
                   }
                   return adapterOptions.onSessionInit(reportedCwd).pipe(Effect.andThen(handled));
@@ -16386,7 +16503,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const forked = yield* queryRunner.forkSession({
                 sessionId: sourceNativeThreadId,
                 options: forkOptions,
-                environment: adapterOptions.environment,
+                environment: sessionEnvironment,
                 threadId: forkInput.targetThreadId,
                 providerSessionId: input.providerSessionId,
               });

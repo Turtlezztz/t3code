@@ -14,6 +14,7 @@ import { threadSearchSubject } from "@t3tools/client-runtime/state/thread-search
 import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import type { DraftId } from "../composerDraftStore";
 import {
+  getNewProjectPathPreview,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   buildAddProjectRemoteSourceReadiness,
@@ -27,6 +28,13 @@ import {
   type EnvironmentMachineKind,
   type FilesystemBrowseEntry,
   type KeybindingCommand,
+  isExperimentalProjectContainerDistro,
+  PROJECT_CONTAINER_DEFAULT_DISTRO,
+  PROJECT_CONTAINER_PUBLISHED_PORTS_MAX,
+  ProjectContainerDistro,
+  type ProjectContainerArchitecture,
+  type ProjectContainerConfig,
+  type ProjectContainerDockerStatus,
   type SourceControlDiscoveryResult,
   type SourceControlRepositoryInfo,
   THREAD_JUMP_KEYBINDING_COMMANDS,
@@ -37,6 +45,10 @@ import { type ReactNode } from "react";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "../timestampFormat";
+import {
+  projectContainerDistroSupports,
+  resolveProjectContainerArchitecture,
+} from "./projectContainer/projectContainerLabels";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
 
 export const RECENT_THREAD_LIMIT = 12;
@@ -904,6 +916,152 @@ export type AddProjectCloneFlow =
       readonly repository: SourceControlRepositoryInfo | null;
       readonly remoteUrl: string;
     };
+
+/**
+ * "New Docker project" in the add-project flow. The details step takes the name in the input
+ * and lists the architecture and distro; the location and ports steps push a view that owns
+ * the input, and going back returns to the details with the name restored.
+ */
+export interface DockerProjectFlow {
+  readonly environmentId: EnvironmentId;
+  readonly step: "details" | "location" | "ports";
+  /** The name typed on the details step, kept while another step owns the input. */
+  readonly name: string;
+  readonly architecture: ProjectContainerArchitecture;
+  readonly distro: ProjectContainerDistro;
+  readonly portsInput: string;
+}
+
+type DockerHostArchitecture = ProjectContainerDockerStatus["architecture"];
+
+export function createDockerProjectFlow(environmentId: EnvironmentId): DockerProjectFlow {
+  return {
+    environmentId,
+    step: "details",
+    name: "",
+    architecture: "native",
+    distro: PROJECT_CONTAINER_DEFAULT_DISTRO,
+    portsInput: "",
+  };
+}
+
+/** Back from the location or ports step returns to the details; back from the details leaves. */
+export function dockerProjectFlowBack(flow: DockerProjectFlow): DockerProjectFlow | null {
+  return flow.step === "details" ? null : { ...flow, step: "details" };
+}
+
+export function moveDockerProjectFlow(
+  flow: DockerProjectFlow,
+  step: "location" | "ports",
+  name: string,
+): DockerProjectFlow {
+  return { ...flow, step, name: name.trim() };
+}
+
+export function dockerProjectLocation(defaultProjectsDirectory: string, name: string): string {
+  return getNewProjectPathPreview(defaultProjectsDirectory, name);
+}
+
+export interface DockerProjectDistroOption {
+  readonly distro: ProjectContainerDistro;
+  readonly experimental: boolean;
+  /** False for a distro with no image for the chosen architecture; picking it switches to amd64. */
+  readonly supportsArchitecture: boolean;
+}
+
+export function dockerProjectDistroOptions(input: {
+  readonly experimentalDistros: boolean;
+  readonly architecture: ProjectContainerArchitecture;
+  readonly hostArchitecture: DockerHostArchitecture;
+}): DockerProjectDistroOption[] {
+  const resolved = resolveProjectContainerArchitecture(input.architecture, input.hostArchitecture);
+  return ProjectContainerDistro.literals
+    .filter((distro) => input.experimentalDistros || !isExperimentalProjectContainerDistro(distro))
+    .map((distro) => ({
+      distro,
+      experimental: isExperimentalProjectContainerDistro(distro),
+      supportsArchitecture: projectContainerDistroSupports(distro, resolved),
+    }));
+}
+
+/** The distro the project gets: an experimental pick falls back once the setting is off. */
+export function effectiveDockerProjectDistro(
+  flow: Pick<DockerProjectFlow, "distro">,
+  experimentalDistros: boolean,
+): ProjectContainerDistro {
+  return experimentalDistros || !isExperimentalProjectContainerDistro(flow.distro)
+    ? flow.distro
+    : PROJECT_CONTAINER_DEFAULT_DISTRO;
+}
+
+/** A distro with no image for the architecture moves the architecture to amd64. */
+export function selectDockerProjectDistro(
+  flow: DockerProjectFlow,
+  distro: ProjectContainerDistro,
+  hostArchitecture: DockerHostArchitecture,
+): DockerProjectFlow {
+  const resolved = resolveProjectContainerArchitecture(flow.architecture, hostArchitecture);
+  return projectContainerDistroSupports(distro, resolved)
+    ? { ...flow, distro }
+    : { ...flow, distro, architecture: hostArchitecture === "amd64" ? "native" : "amd64" };
+}
+
+/** An architecture the distro has no image for moves the distro back to the default. */
+export function selectDockerProjectArchitecture(
+  flow: DockerProjectFlow,
+  architecture: ProjectContainerArchitecture,
+  hostArchitecture: DockerHostArchitecture,
+): DockerProjectFlow {
+  const resolved = resolveProjectContainerArchitecture(architecture, hostArchitecture);
+  return projectContainerDistroSupports(flow.distro, resolved)
+    ? { ...flow, architecture }
+    : { ...flow, architecture, distro: PROJECT_CONTAINER_DEFAULT_DISTRO };
+}
+
+export type DockerProjectPorts =
+  | { readonly ok: true; readonly ports: ReadonlyArray<number> }
+  | { readonly ok: false; readonly error: string };
+
+/** Ports separated by commas or spaces; an empty list is fine. */
+export function parseDockerProjectPorts(
+  input: string,
+  resolve: MessageResolver = m,
+): DockerProjectPorts {
+  const parts = input.split(/[\s,]+/u).filter((part) => part.length > 0);
+  const ports: number[] = [];
+  for (const part of parts) {
+    const port = /^\d+$/u.test(part) ? Number(part) : Number.NaN;
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+      return {
+        ok: false,
+        error: resolve(msg`${{ port: part }} is not a port. Use numbers from 1 to 65535.`),
+      };
+    }
+    if (ports.includes(port)) {
+      return { ok: false, error: resolve(msg`Port ${{ port: part }} is listed twice.`) };
+    }
+    ports.push(port);
+  }
+  if (ports.length > PROJECT_CONTAINER_PUBLISHED_PORTS_MAX) {
+    return {
+      ok: false,
+      error: resolve(msg`Publish at most ${{ max: PROJECT_CONTAINER_PUBLISHED_PORTS_MAX }} ports.`),
+    };
+  }
+  return { ok: true, ports };
+}
+
+export function dockerProjectContainerConfig(input: {
+  readonly flow: DockerProjectFlow;
+  readonly experimentalDistros: boolean;
+  readonly ports: ReadonlyArray<number>;
+}): ProjectContainerConfig {
+  return {
+    distro: effectiveDockerProjectDistro(input.flow, input.experimentalDistros),
+    architecture: input.flow.architecture,
+    ...(input.ports.length > 0 ? { publishedPorts: [...input.ports] } : {}),
+  };
+}
 
 export function remoteProjectInputPlaceholder(
   flow: AddProjectCloneFlow | null,

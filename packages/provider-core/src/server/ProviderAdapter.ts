@@ -43,6 +43,7 @@ import type * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
+import { ContainerExecTarget } from "./ContainerExec.ts";
 import type {
   ProviderSelectionTransitionInput,
   ProviderSelectionTransitionPlan,
@@ -74,6 +75,11 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  /**
+   * Set for a thread of a Docker project: the agent's process must run inside this container,
+   * not on the host. `cwd` and the workspace folders are mounted there at the same paths.
+   */
+  container: Schema.optional(ContainerExecTarget),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 
@@ -908,6 +914,11 @@ export class ProviderAdapterV2 extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
+    /**
+     * Set when `openSession` honours `runtimePolicy.container`. Sessions of other adapters are
+     * refused for Docker projects, so nothing of theirs starts on the host instead.
+     */
+    readonly runsInContainers?: true;
     /**
      * Completes once the provider instance behind this adapter is torn down (settings change,
      * disable, removal). Sessions it opened are dead from then on and must not be reused.

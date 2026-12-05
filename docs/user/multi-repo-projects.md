@@ -8,6 +8,8 @@ A single T3 Code project can span multiple Git repositories so one thread can re
 
 The project folder itself does not need to be a Git repository.
 
+To give such a project its own isolated Linux environment, make it a [Docker project](./docker-projects.md).
+
 ## Discovery and configuration
 
 T3 Code automatically discovers every Git repository inside the project folder—one level down, plus one level deeper inside non-repo folders (such as `src/` or `packages/`). Cloned or deleted repos update automatically; worktrees of other repos are ignored. View covered repos in **Settings → Projects → Repositories**.

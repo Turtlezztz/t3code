@@ -1,5 +1,9 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
-import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
+import {
+  applyOrchestrationV2ThreadVisit,
+  OrchestrationV2ThreadWorkspaceScope,
+  pendingGuestMessageCount,
+} from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
@@ -304,7 +308,9 @@ export interface ProjectionCheckpointCaptureContext {
   /** Side chats share their parent's worktree and never snapshot it. */
   readonly sideChat: boolean;
   /** What resolves the tracked folders the thread reaches. */
-  readonly thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath"> | undefined;
+  readonly thread:
+    | Pick<OrchestrationV2AppThread, "projectId" | "worktreePath" | "workspaceScope">
+    | undefined;
   /** Every repository scope the thread has recorded so far. */
   readonly repositoryScopes: ReadonlyArray<OrchestrationV2CheckpointScope>;
   /** Repository scopes whose baseline for this run a runless baseline must not overwrite. */
@@ -318,6 +324,9 @@ const RollbackTargetAttempts = Schema.Array(
   })),
 );
 const decodeRollbackTargetAttempts = Schema.decodeUnknownEffect(RollbackTargetAttempts);
+const decodeWorkspaceScope = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2ThreadWorkspaceScope),
+);
 
 export interface ProjectionCheckpointRollbackContext {
   readonly thread: OrchestrationV2AppThread;
@@ -2001,6 +2010,9 @@ export function threadShellFromProjection(
     interactionMode: projection.thread.interactionMode,
     branch: projection.thread.branch,
     worktreePath: projection.thread.worktreePath,
+    ...(projection.thread.workspaceScope == null
+      ? {}
+      : { workspaceScope: projection.thread.workspaceScope }),
     pullRequests: threadPullRequestsOf(projection.thread),
     ...(projection.thread.linkedPullRequest === undefined
       ? {}
@@ -2329,6 +2341,9 @@ function shellFromState(input: {
     interactionMode: input.state.thread.interactionMode,
     branch: input.state.thread.branch,
     worktreePath: input.state.thread.worktreePath,
+    ...(input.state.thread.workspaceScope == null
+      ? {}
+      : { workspaceScope: input.state.thread.workspaceScope }),
     pullRequests: threadPullRequestsOf(input.state.thread),
     ...(input.state.thread.linkedPullRequest === undefined
       ? {}
@@ -6546,10 +6561,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               readonly side_chat: number | null;
               readonly project_id: ProjectId;
               readonly worktree_path: string | null;
+              readonly workspace_scope: string | null;
             }>`
           SELECT json_extract(payload_json, '$.lineage.sideChat') AS side_chat,
             json_extract(payload_json, '$.projectId') AS project_id,
-            json_extract(payload_json, '$.worktreePath') AS worktree_path
+            json_extract(payload_json, '$.worktreePath') AS worktree_path,
+            json_extract(payload_json, '$.workspaceScope') AS workspace_scope
           FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} LIMIT 1`;
             if (threadRows[0] === undefined) {
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
@@ -6617,6 +6634,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               thread: {
                 projectId: threadRows[0].project_id,
                 worktreePath: threadRows[0].worktree_path,
+                workspaceScope:
+                  threadRows[0].workspace_scope === null
+                    ? null
+                    : yield* decodeWorkspaceScope(threadRows[0].workspace_scope).pipe(
+                        // An unreadable scope reaches the whole project, as one never set does.
+                        Effect.orElseSucceed(() => null),
+                      ),
               },
               repositoryScopes: yield* decodeRows(
                 decodeCheckpointScopePayload,

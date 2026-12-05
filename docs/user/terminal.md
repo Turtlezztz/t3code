@@ -1,6 +1,6 @@
 # Terminal
 
-T3 Code includes integrated terminals running on the environment's host machine, with persistent scrollback across reconnects.
+T3 Code includes integrated terminals running on the environment's host machine (or inside the container of a [Docker project](./docker-projects.md)), with persistent scrollback across reconnects.
 
 ## Choose a shell
 

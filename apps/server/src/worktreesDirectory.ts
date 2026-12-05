@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside a pure folder name.
+import * as NodeCrypto from "node:crypto";
+
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -25,6 +28,24 @@ export function resolveWorktreesDirectory(
 /** Callers re-check after resolving symlinks: a link can point at a root. */
 export function isFilesystemRoot(directory: string, path: Path.Path): boolean {
   return path.dirname(directory) === directory;
+}
+
+/** Inside each managed worktrees folder, Docker projects' worktrees sit in `docker/<project>`. */
+export const DOCKER_WORKTREES_FOLDER = "docker";
+
+/** A folder name for a project id, safe as one path segment. */
+export const projectFolderName = (projectId: string): string =>
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(projectId)
+    ? projectId
+    : NodeCrypto.createHash("sha256").update(projectId).digest("hex").slice(0, 32);
+
+/** Where a Docker project's worktrees and task folders go: the only part its container mounts. */
+export function dockerWorktreesDirectory(
+  path: Path.Path,
+  worktreesDirectory: string,
+  projectId: string,
+): string {
+  return path.join(worktreesDirectory, DOCKER_WORKTREES_FOLDER, projectFolderName(projectId));
 }
 
 export function managedWorktreesDirectories(
@@ -89,7 +110,8 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
       const segments = relative.split(path.sep);
       return (
         !path.isAbsolute(relative) &&
-        segments.length === 2 &&
+        (segments.length === 2 ||
+          (segments.length === 4 && segments[0] === DOCKER_WORKTREES_FOLDER)) &&
         segments.every((segment) => segment !== "" && segment !== "..")
       );
     });

@@ -1857,14 +1857,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly adapter: ProviderAdapter.ProviderAdapterV2["Service"];
     readonly providerInstanceId: ProviderInstanceId;
     readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
   }) =>
     input.adapter.getCapabilities().pipe(
       Effect.flatMap((capabilities) =>
         capabilities.sessions.supportsMultipleProviderThreadsPerSession
-          ? Effect.succeed(
-              idAllocator.derive.providerSession({
-                providerInstanceId: input.providerInstanceId,
-              }),
+          ? // A Docker project's agents run in its container, so its threads share their own session.
+            // A failed read lands on the host session, which the session manager then refuses.
+            projects.get(input.projectId).pipe(
+              Effect.orElseSucceed(() => Option.none()),
+              Effect.map((project) =>
+                idAllocator.derive.providerSession({
+                  providerInstanceId: input.providerInstanceId,
+                  ...(Option.isSome(project) && project.value.container != null
+                    ? { scope: `project:${input.projectId}` }
+                    : {}),
+                }),
+              ),
             )
           : idAllocator.allocate.providerSession({
               providerInstanceId: input.providerInstanceId,
@@ -3206,6 +3215,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               adapter,
               providerInstanceId: queuedRun.providerInstanceId,
               threadId,
+              projectId: projection.thread.projectId,
             }),
           ),
           Effect.mapError(
@@ -4289,6 +4299,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       interactionMode: command.interactionMode,
       branch: command.branch,
       worktreePath: command.worktreePath,
+      ...(command.workspaceScope == null ? {} : { workspaceScope: command.workspaceScope }),
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       activeProviderThreadId: null,
       pullRequests: [],
@@ -5465,6 +5476,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
+            // A scope names folders of the project the thread leaves.
+            ...(command.projectId === thread.projectId ? {} : { workspaceScope: null }),
             ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
           };
         case "thread.metadata.update": {
@@ -6342,7 +6355,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.threadId,
       providerInstanceId: thread.providerInstanceId,
       occurredAt: now,
-      payload: { ...thread, projectId: command.projectId, worktreePath: null, updatedAt: now },
+      payload: {
+        ...thread,
+        projectId: command.projectId,
+        worktreePath: null,
+        workspaceScope: null,
+        updatedAt: now,
+      },
     });
   });
 
@@ -7210,6 +7229,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter: targetAdapter,
             providerInstanceId: input.modelSelection.instanceId,
             threadId: input.command.threadId,
+            projectId: input.projection.thread.projectId,
           }),
         ));
       const targetProviderThreadBase: OrchestrationV2ProviderThread =
@@ -9007,6 +9027,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             adapter,
             providerInstanceId: modelSelection.instanceId,
             threadId: command.threadId,
+            projectId: projection.thread.projectId,
           }),
         ));
       const providerThreadId =
@@ -9455,6 +9476,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           adapter,
           providerInstanceId: modelSelection.instanceId,
           threadId: command.threadId,
+          projectId: projection.thread.projectId,
         }),
       ));
     const existingProviderSession = projection.providerSessions.find(

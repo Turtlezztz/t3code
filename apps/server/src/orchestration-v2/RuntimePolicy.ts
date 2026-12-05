@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProjectContainers from "../container/ProjectContainers.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -29,7 +30,9 @@ export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyR
   },
 ) {
   override get message(): string {
-    return `Failed to resolve runtime policy for provider instance ${this.providerInstanceId} in project ${this.projectId}.`;
+    const base = `Failed to resolve runtime policy for provider instance ${this.providerInstanceId} in project ${this.projectId}.`;
+    // String causes are written for the person, such as why the project's container did not start.
+    return typeof this.cause === "string" ? `${base} ${this.cause}` : base;
   }
 }
 
@@ -135,53 +138,48 @@ export const layerFromProjectStore: Layer.Layer<
   | ProviderInstanceRegistry.ProviderInstanceRegistry
   | ServerSettings.ServerSettingsService
   | WorkspaceFolders.WorkspaceFolders
+  | ProjectContainers.ProjectContainers
 > = Layer.effect(
   RuntimePolicyV2,
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const containers = yield* ProjectContainers.ProjectContainers;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
+        const resolveError = (cause: unknown) =>
+          new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause,
+          });
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const supportedRuntimeModes =
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const cwd =
-          input.thread.worktreePath ??
-          (yield* projects.get(input.thread.projectId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-            Effect.flatMap(
-              Option.match({
-                onNone: () =>
-                  Effect.fail(
-                    new RuntimePolicyResolveError({
-                      projectId: input.thread.projectId,
-                      providerInstanceId: input.modelSelection.instanceId,
-                      cause: "Project not found.",
-                    }),
-                  ),
-                onSome: (project) => Effect.succeed(project.workspaceRoot),
-              }),
-            ),
-          ));
+        // A worktree can outlive its project record; only a thread in the project folder needs it.
+        const project = yield* projects
+          .get(input.thread.projectId)
+          .pipe(Effect.mapError(resolveError), Effect.map(Option.getOrUndefined));
+        if (project === undefined && input.thread.worktreePath === null) {
+          return yield* resolveError("Project not found.");
+        }
+        // A Docker project's turn runs in its container or not at all, never on the host.
+        const container = yield* containers
+          .ensureForProject(input.thread.projectId)
+          .pipe(Effect.mapError((error) => resolveError(error.message)));
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({
             projectId: input.thread.projectId,
             worktreePath: input.thread.worktreePath,
+            workspaceScope: input.thread.workspaceScope,
           })
           .pipe(
             Effect.catch((cause) =>
@@ -190,12 +188,21 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        // A scoped thread starts in its first folder; the scope points and grants, it does not
+        // fence: inside one host or container the agent can still reach the other folders.
+        const cwd = input.thread.worktreePath ?? workspace?.cwd ?? project?.workspaceRoot;
+        if (cwd === undefined) return yield* resolveError("Project not found.");
+        const folders =
+          workspace === undefined || workspace.folders.length === 0
+            ? undefined
+            : { folders: workspace.folders, extraRoots: workspace.extraRoots };
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-          ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          ...(folders === undefined ? {} : { workspace: folders }),
+          ...(Option.isSome(container) ? { container: container.value } : {}),
         });
       }),
     });

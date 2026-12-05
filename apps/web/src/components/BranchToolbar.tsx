@@ -28,7 +28,7 @@ import { flushSync } from "react-dom";
 
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
-import { useProject, useThreadShellsForProjectRefs } from "../state/entities";
+import { useProject, useThreadShell, useThreadShellsForProjectRefs } from "../state/entities";
 import {
   ADD_TO_MACHINE_LABEL_CLASS,
   type EnvMode,
@@ -50,7 +50,10 @@ import { openAddProjectToMachine } from "./AddProjectToMachineDialog";
 import { type AddProjectTarget, useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
 import { PreviousWorktreeItemContent } from "./PreviousWorktreeItemContent";
-import { WorktreeRepositoriesControl } from "./WorktreeRepositoriesControl";
+import {
+  ThreadWorkspaceScopeLabel,
+  WorktreeRepositoriesControl,
+} from "./WorktreeRepositoriesControl";
 import { useWorktreeBaseBranch } from "../worktreeRepositoryChoiceStore";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import {
@@ -673,6 +676,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   // The composer retains resolved thread details while bootstrap cleanup can remove its shell.
   const activeProjectRef = scopeProjectRef(environmentId, projectId);
   const activeProject = useProject(activeProjectRef);
+  const serverThreadScope = useThreadShell(isServerThread ? threadRef : null)?.workspaceScope;
   const activeWorktreePath = forceNewWorktree ? null : worktreePath;
   const effectiveEnvMode = forceNewWorktree ? "worktree" : envMode;
   const envModeLocked = envLocked || (isServerThread && activeWorktreePath !== null);
@@ -744,6 +748,18 @@ export const BranchToolbar = memo(function BranchToolbar({
     !isServerThread &&
     !envModeLocked &&
     (activeProject.trackedFolders?.length ?? 0) > 0;
+  // A new thread in the project folder can be limited to some of its folders.
+  const offersScopeChoice =
+    !startsNewWorktree &&
+    effectiveEnvMode !== "worktree" &&
+    activeWorktreePath === null &&
+    !isServerThread &&
+    !envModeLocked &&
+    (activeProject.trackedFolders?.length ?? 0) > 0;
+  const shownThreadScope =
+    isServerThread && activeWorktreePath === null && (serverThreadScope?.length ?? 0) > 0
+      ? serverThreadScope
+      : undefined;
 
   if (layout === "panel") {
     return (
@@ -869,13 +885,17 @@ export const BranchToolbar = memo(function BranchToolbar({
         </div>
       ) : null}
 
-      {offersRepositoryChoice ? (
+      {offersRepositoryChoice || offersScopeChoice ? (
         <WorktreeRepositoriesControl
           project={activeProject}
           draftTarget={draftId ?? threadRef}
           offersBaseBranch={!showBranchControls}
+          mode={offersScopeChoice ? "local" : "worktree"}
         />
       ) : null}
+      {shownThreadScope === undefined ? null : (
+        <ThreadWorkspaceScopeLabel project={activeProject} workspaceScope={shownThreadScope} />
+      )}
       {!showGitControls ? null : !showBranchControls ? (
         startsNewWorktree ? (
           <span

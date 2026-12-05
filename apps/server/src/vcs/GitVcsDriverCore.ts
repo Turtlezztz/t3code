@@ -57,7 +57,15 @@ import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
-import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import { dockerWorktreesDirectory, resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import { ContainerPaths } from "../container/ContainerPaths.ts";
+import {
+  HOST_GIT_CONFIG_READ_ARGS,
+  HOST_GIT_FIXED_CONFIG,
+  hostGitArgs,
+  hostGitConfigOverrides,
+  parseScopedConfig,
+} from "../container/hostGitHardening.ts";
 import {
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
@@ -1092,6 +1100,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
+  const containerPaths = yield* ContainerPaths;
   const serviceScope = yield* Effect.scope;
   // Keyed by worktree path: a refresh writes beside the index, so removal stops it first.
   const indexRefreshes = yield* FiberMap.make<string>();
@@ -1265,8 +1274,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   });
 
   const pushHooks: GitVcsDriver.GitVcsDriver["Service"]["pushHooks"] = (cwd) =>
-    Effect.map(readPushHooks(cwd), ({ run }) =>
-      run === null ? null : { files: run.files, commands: run.commands, digest: run.digest },
+    Effect.flatMap(containerPaths.ownsPath(cwd), (owned) =>
+      // A Docker project's paths never run hooks on the host, so there is nothing to approve.
+      owned
+        ? Effect.succeed(null)
+        : Effect.map(readPushHooks(cwd), ({ run }) =>
+            run === null ? null : { files: run.files, commands: run.commands, digest: run.digest },
+          ),
     );
 
   /**
@@ -1383,8 +1397,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
-  const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
-    function* (input) {
+  /** `hardening`: the config a Docker project's path runs with, which also turns hooks off. */
+  const runGitProcess = Effect.fnUntraced(function* (
+    input: GitVcsDriver.ExecuteGitInput,
+    hardening: ReadonlyArray<readonly [string, string]> | null,
+  ) {
+    {
       const commandInput = {
         ...input,
         args: [...input.args],
@@ -1416,17 +1434,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...trace2Monitor.env,
         };
         const serverEnv = { ...baseEnv, ...serverGitConfigEnv(baseEnv, hostPlatform) };
-        const limits = yield* hookLimits(input);
+        const limits = hardening === null ? yield* hookLimits(input) : undefined;
         // Git reads these from the environment since 2.31, well before it had configured hooks.
         const env = { ...serverEnv };
         for (const name of limits?.off ?? []) {
           Object.assign(env, gitConfigEnv(env, `hook.${name}.enabled`, "false", hostPlatform));
         }
+        for (const [key, value] of hardening ?? []) {
+          Object.assign(env, gitConfigEnv(env, key, value, hostPlatform));
+        }
         // On the command line, which every Git reads and which wins over all other configuration.
         const spawnArgs =
-          limits === undefined
-            ? commandInput.args
-            : ["-c", `core.hooksPath=${limits.hooksPath}`, ...commandInput.args];
+          hardening !== null
+            ? hostGitArgs(commandInput.args)
+            : limits === undefined
+              ? commandInput.args
+              : ["-c", `core.hooksPath=${limits.hooksPath}`, ...commandInput.args];
         const spawnEnv = { ...env, ...windowsLongPathConfigEnv(hostPlatform, env) };
         const resolved = yield* resolveSpawnCommand("git", [], { env: spawnEnv });
         const spawnError = (cause: unknown) =>
@@ -1539,6 +1562,40 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ),
         ),
       );
+    }
+  });
+
+  /** In a Docker project's paths, overrides what the repository's config would run first. */
+  const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
+    function* (input) {
+      if (!(yield* containerPaths.ownsPath(input.cwd))) return yield* runGitProcess(input, null);
+      const read = yield* runGitProcess(
+        {
+          operation: "GitVcsDriver.hostGitConfig",
+          cwd: input.cwd,
+          args: HOST_GIT_CONFIG_READ_ARGS,
+          // `git config` alone reads only the file `GIT_CONFIG` names.
+          env: { ...input.env, GIT_CONFIG: undefined },
+          allowNonZeroExit: true,
+          timeoutMs: 15_000,
+        },
+        HOST_GIT_FIXED_CONFIG,
+      );
+      // Git exits 1 when no key matches.
+      if (
+        (read.exitCode !== 0 && !(read.exitCode === 1 && read.stdout === "")) ||
+        read.stdoutTruncated
+      ) {
+        return yield* new GitCommandError({
+          ...gitCommandContext(input),
+          detail: "Could not read the repository's Git configuration.",
+          exitCode: read.exitCode,
+        });
+      }
+      return yield* runGitProcess(input, [
+        ...HOST_GIT_FIXED_CONFIG,
+        ...hostGitConfigOverrides(parseScopedConfig(read.stdout)),
+      ]);
     },
   );
 
@@ -6739,6 +6796,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
         });
       }
+      // A Docker project's worktrees go where only its own container mounts them.
+      const dockerProject = yield* containerPaths.projectOfPath(input.cwd).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation: "GitVcsDriver.createWorktree",
+              command: "git worktree add",
+              cwd: input.cwd,
+              detail: cause.detail,
+              cause,
+            }),
+        ),
+      );
+      const projectParentDir =
+        dockerProject === null
+          ? parentDir
+          : dockerWorktreesDirectory(path, parentDir, dockerProject);
       const identity = `${yield* readGitCommonDir(input.cwd)}\0${targetBranch}`;
       const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity));
       // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
@@ -6747,7 +6821,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (Buffer.byteLength(prefix + character) > 23) break;
         prefix += character;
       }
-      const basePath = path.join(parentDir, repoName, `${prefix}-${Hex.encode(hash).slice(0, 16)}`);
+      const basePath = path.join(
+        projectParentDir,
+        repoName,
+        `${prefix}-${Hex.encode(hash).slice(0, 16)}`,
+      );
       // The name is stable per branch, so a folder left by an earlier worktree must not block it.
       worktreePath = basePath;
       for (

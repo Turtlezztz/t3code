@@ -14,7 +14,8 @@ import {
 import * as ServerConfig from "../../config.ts";
 import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
-import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
+import { ContainerPaths } from "../../container/ContainerPaths.ts";
+import { dockerWorktreesDirectory, resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
 /**
@@ -44,6 +45,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* HandoffGit.HandoffGit;
+  const containerPaths = yield* ContainerPaths;
 
   const applyBundle: HandoffImport["Service"]["applyBundle"] = Effect.fn(
     "HandoffImport.applyBundle",
@@ -85,7 +87,18 @@ const make = Effect.gen(function* () {
     // keeps. A branch like "\u00a0.\u00a0" trims to ".", which would name the parent itself.
     const trimmed = (input.bundle.branch ?? "").replace(/\//g, "-").trim();
     const name = trimmed === "" || trimmed === "." ? `handoff-${input.handoffId}` : trimmed;
-    const preferred = path.join(parent, path.basename(input.repoRoot), name);
+    // A Docker project's worktrees go where only its own container mounts them.
+    const dockerProject = yield* containerPaths
+      .projectOfPath(input.repoRoot)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: cause.detail }),
+        ),
+      );
+    const projectParent =
+      dockerProject === null ? parent : dockerWorktreesDirectory(path, parent, dockerProject);
+    const preferred = path.join(projectParent, path.basename(input.repoRoot), name);
     // An earlier move of the same branch may still have its checkout there.
     const worktreePath = (yield* fileSystem
       .exists(preferred)

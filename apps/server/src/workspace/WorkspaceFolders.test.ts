@@ -37,6 +37,7 @@ const layerFor = (project?: {
                 faviconPath: null,
                 projectIcon: null,
                 scripts: [],
+                container: null,
                 pinnedAt: null,
                 archivedAt: null,
                 createdAt: "2026-06-21T00:00:00.000Z",
@@ -482,6 +483,76 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           layerFor({ workspaceRoot, trackedFolders: [inside, repository, missing, linked] }),
         ),
       );
+    }),
+  );
+  it.effect("limits a scoped thread to its folders, the first being its cwd", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmp = yield* makeTempDir;
+      const workspaceRoot = path.join(tmp, "app");
+      const api = { name: "api", path: path.join(workspaceRoot, "api") };
+      const web = { name: "web", path: path.join(workspaceRoot, "web") };
+      const shared = { name: "shared", path: path.join(tmp, "shared") };
+      const gone = { name: "gone", path: path.join(workspaceRoot, "gone") };
+      for (const folder of [web.path, shared.path]) {
+        yield* fileSystem.makeDirectory(folder, { recursive: true });
+      }
+
+      yield* Effect.gen(function* () {
+        yield* gitRepository(api.path);
+        yield* fileSystem.writeFileString(
+          path.join(api.path, ".gitmodules"),
+          '[submodule "lib"]\n\tpath = lib\n',
+        );
+        yield* fileSystem.makeDirectory(path.join(api.path, "lib", ".git"), { recursive: true });
+        const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+        const forScope = (workspaceScope: ReadonlyArray<string>) =>
+          workspaceFolders.forThread({ projectId, worktreePath: null, workspaceScope });
+
+        // One folder: a single-repository thread in that repository.
+        assert.deepEqual(yield* forScope([api.path]), {
+          folders: [],
+          extraRoots: [],
+          cwd: api.path,
+        });
+        // Several, one outside the project folder: the rest are announced and granted.
+        assert.deepEqual(yield* forScope([api.path, shared.path, web.path]), {
+          folders: [
+            { ...shared, isGitRepository: false },
+            { ...web, isGitRepository: false },
+          ],
+          extraRoots: [shared.path, web.path],
+          cwd: api.path,
+        });
+        // A folder outside the project folder can be the cwd too.
+        assert.deepEqual(yield* forScope([shared.path, api.path]), {
+          folders: [{ ...api, isGitRepository: true }],
+          extraRoots: [api.path],
+          cwd: shared.path,
+        });
+        // A folder that is gone, or that the project does not track, is skipped.
+        assert.deepEqual(yield* forScope([gone.path, path.join(tmp, "untracked"), web.path]), {
+          folders: [],
+          extraRoots: [],
+          cwd: web.path,
+        });
+        // With none left the thread works in the project folder, as an unscoped one does.
+        assert.deepEqual(
+          yield* forScope([gone.path]),
+          yield* workspaceFolders.forThread({ projectId, worktreePath: null }),
+        );
+        // The cwd's submodules are reviewed under it, named by where they are.
+        assert.deepEqual(
+          yield* workspaceFolders.submodules({
+            projectId,
+            worktreePath: null,
+            cwd: api.path,
+            folders: [],
+          }),
+          [{ name: "lib", path: path.join(api.path, "lib"), isGitRepository: true }],
+        );
+      }).pipe(Effect.provide(layerFor({ workspaceRoot, trackedFolders: [web, shared, gone] })));
     }),
   );
   it.effect("marks a tracked repository that has no commit yet", () =>

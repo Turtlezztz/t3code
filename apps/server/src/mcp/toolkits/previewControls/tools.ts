@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PreviewManager from "../../../preview/Manager.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -38,7 +39,8 @@ const PreviewListTool = Tool.make("t3_preview_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 const PreviewCloseTool = Tool.make("t3_preview_close", {
   ...shared,
   description:
@@ -47,5 +49,6 @@ const PreviewCloseTool = Tool.make("t3_preview_close", {
   success: Schema.Struct({}),
 })
   .annotate(Tool.Destructive, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 export const PreviewControlsToolkit = Toolkit.make(PreviewListTool, PreviewCloseTool);

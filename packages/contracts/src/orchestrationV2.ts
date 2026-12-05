@@ -561,6 +561,16 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+/**
+ * Tracked folders of the thread's project that a thread working in the project folder is limited
+ * to; the first is its cwd. Absent or null: the whole project.
+ */
+export const OrchestrationV2ThreadWorkspaceScope = Schema.Array(TrimmedNonEmptyString).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX),
+);
+export type OrchestrationV2ThreadWorkspaceScope = typeof OrchestrationV2ThreadWorkspaceScope.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -572,6 +582,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  workspaceScope: Schema.optional(Schema.NullOr(OrchestrationV2ThreadWorkspaceScope)),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -859,6 +870,14 @@ export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("root"),
     branch: Schema.optional(GitRefName),
+    repositories: Schema.optional(
+      Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+        .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
+        .annotate({
+          description:
+            "Tracked folders to limit the thread to; the first is its cwd. Default: the whole project.",
+        }),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("existing_worktree"),
@@ -2531,6 +2550,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  workspaceScope: Schema.optional(Schema.NullOr(OrchestrationV2ThreadWorkspaceScope)),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -3457,6 +3477,7 @@ export const OrchestrationV2Command = Schema.Union([
     interactionMode: ProviderInteractionMode,
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    workspaceScope: Schema.optional(Schema.NullOr(OrchestrationV2ThreadWorkspaceScope)),
     toolOverrides: Schema.optional(ThreadToolOverrides),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),

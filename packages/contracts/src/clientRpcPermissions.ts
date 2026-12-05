@@ -67,6 +67,17 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectCloneStart]: AuthSourceControlWriteScope,
   [WS_METHODS.projectCloneCancel]: AuthSourceControlWriteScope,
   [WS_METHODS.projectCloneRetry]: AuthSourceControlWriteScope,
+  // A Docker project's container runs its agents and terminals; cloning into it is a clone.
+  [WS_METHODS.projectContainerStart]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectContainerStop]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectContainerRebuild]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectContainerAddRepository]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectContainerListRepositories]: AuthSourceControlWriteScope,
+  // The container's GitHub sign-in is a credential, as the server's own is.
+  [WS_METHODS.projectContainerGitHubSignInStart]: AuthSettingsWriteScope,
+  [WS_METHODS.projectContainerGitHubSignInWait]: AuthSettingsWriteScope,
+  [WS_METHODS.projectContainerGitHubSignInCancel]: AuthSettingsWriteScope,
+  [WS_METHODS.projectContainerGitHubSignOut]: AuthSettingsWriteScope,
   [WS_METHODS.vcsPull]: AuthSourceControlWriteScope,
   [WS_METHODS.gitRunStackedAction]: AuthSourceControlWriteScope,
   [WS_METHODS.gitPreparePullRequestThread]: AuthSourceControlWriteScope,

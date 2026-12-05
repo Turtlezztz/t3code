@@ -10,6 +10,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -39,7 +40,8 @@ const WorktreeHandoffTool = Tool.make("t3_worktree_handoff", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const WorktreeStatusTool = Tool.make("t3_worktree_status", {
   description:
@@ -58,7 +60,8 @@ const WorktreeStatusTool = Tool.make("t3_worktree_status", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const WorktreeListTool = Tool.make("t3_worktree_list", {
   description:
@@ -83,7 +86,8 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
   ],
 })
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,
   WorktreeStatusTool,

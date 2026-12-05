@@ -72,12 +72,18 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
 
 export type ThreadLaunchWorkspaceStrategy =
-  | { readonly type: "root"; readonly branch?: string | undefined }
+  | {
+      readonly type: "root";
+      readonly branch?: string | undefined;
+      /** Tracked folders the thread is limited to, the first its cwd; absent: the whole project. */
+      readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
+    }
   | {
       readonly type: "existing_worktree";
       readonly worktreePath: string;
@@ -262,6 +268,13 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchNotRepositoryError
       | TaskFolderError
     >;
+    /**
+     * The tracked folders a project-folder launch names, as the project tracks them now; null for
+     * the whole project. Fails when one is not a tracked folder of the project.
+     */
+    readonly resolveWorkspaceScope: (
+      input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy">,
+    ) => Effect.Effect<ReadonlyArray<string> | null, TaskFolderError>;
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     /**
@@ -451,7 +464,11 @@ const make = Effect.gen(function* () {
     "ThreadLaunchService.checkWorktreeBase",
   )(function* (input) {
     const strategy = input.workspaceStrategy;
-    if (strategy.type !== "worktree") return;
+    if (
+      strategy.type === "existing_worktree" ||
+      (strategy.type === "root" && (strategy.repositories ?? []).length === 0)
+    )
+      return;
     const commandId = input.commandId;
     const [isScratch, receipt, projectOption] = yield* Effect.all(
       [
@@ -466,6 +483,10 @@ const make = Effect.gen(function* () {
     // launch() turns a Scratch worktree request into a root launch.
     if (isScratch) return;
     if (Option.isSome(receipt) && receipt.value.status === "accepted") return;
+    if (strategy.type === "root") {
+      yield* resolveWorkspaceScope(input);
+      return;
+    }
     const project = Option.getOrUndefined(projectOption);
     if (project === undefined) return;
     const cwd = project.workspaceRoot;
@@ -543,6 +564,51 @@ const make = Effect.gen(function* () {
         branch,
         conflictingBranch,
       });
+  });
+
+  const resolveWorkspaceScope: ThreadLaunchService["Service"]["resolveWorkspaceScope"] = Effect.fn(
+    "ThreadLaunchService.resolveWorkspaceScope",
+  )(function* (input) {
+    const strategy = input.workspaceStrategy;
+    if (strategy.type !== "root" || (strategy.repositories ?? []).length === 0) return null;
+    const project = yield* projects.getById(input.projectId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TaskFolderError({ operation: "plan", detail: "Could not read the project.", cause }),
+      ),
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(
+              new TaskFolderError({
+                operation: "plan",
+                detail: `Project ${input.projectId} was not found.`,
+              }),
+            ),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+    const tracked = yield* WorkspaceFolders.projectFolders({
+      workspaceRoot: project.workspaceRoot,
+      trackedFolders: project.trackedFolders ?? [],
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    const byPath = new Map(tracked.map((folder) => [path.resolve(folder.path), folder.path]));
+    const scope: Array<string> = [];
+    for (const requested of strategy.repositories ?? []) {
+      const folder = byPath.get(path.resolve(requested.path));
+      if (folder === undefined) {
+        return yield* new TaskFolderError({
+          operation: "plan",
+          detail: `"${requested.path}" is not a tracked folder of project "${project.title}".`,
+        });
+      }
+      if (!scope.includes(folder)) scope.push(folder);
+    }
+    return scope;
   });
 
   const isNonGitProject: ThreadLaunchService["Service"]["isNonGitProject"] = Effect.fn(
@@ -1553,6 +1619,15 @@ const make = Effect.gen(function* () {
                 },
               )
             : input.workspaceStrategy;
+        // Only a launch in the project folder keeps its scope; a Scratch folder has none to limit.
+        const workspaceScope =
+          workspaceStrategy.type === "root" &&
+          Option.isNone(launchReceipt) &&
+          input.reuseExistingThread !== true
+            ? yield* resolveWorkspaceScope({ projectId: input.projectId, workspaceStrategy }).pipe(
+                Effect.mapError(mapError(input, "resolve-project", candidateThreadId)),
+              )
+            : null;
         const initialBranch = yield* Effect.interruptible(
           launchBranch(workspaceStrategy, project.workspaceRoot),
         );
@@ -1601,6 +1676,7 @@ const make = Effect.gen(function* () {
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
+                ...(workspaceScope === null ? {} : { workspaceScope }),
                 ...(input.toolOverrides === undefined
                   ? {}
                   : { toolOverrides: input.toolOverrides }),
@@ -1915,6 +1991,7 @@ const make = Effect.gen(function* () {
   return ThreadLaunchService.of({
     launch,
     checkWorktreeBase,
+    resolveWorkspaceScope,
     isNonGitProject,
     childWorktreeRepositories,
     resolveClientWorkspaceStrategy,

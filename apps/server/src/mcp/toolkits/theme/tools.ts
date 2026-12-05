@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as EnvironmentTheme from "../../../environmentTheme.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -50,7 +51,8 @@ const ThemeReadTool = Tool.make("t3_theme_read", {
   }),
 })
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(ContainerCallerFence.ContainerCallers, ContainerCallerFence.allowed);
 
 const ThemeSetTool = Tool.make("t3_theme_set", {
   ...shared,
@@ -66,6 +68,11 @@ const ThemeSetTool = Tool.make("t3_theme_set", {
     appearance: Schema.optionalKey(Appearance),
     published: Schema.Boolean,
   }),
-}).annotate(Tool.Destructive, true);
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("change T3 Code's theme"),
+  );
 
 export const ThemeToolkit = Toolkit.make(ThemeReadTool, ThemeSetTool);

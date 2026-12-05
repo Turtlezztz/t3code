@@ -3,6 +3,7 @@ import {
   type EventId,
   MAX_SCRIPT_ID_LENGTH,
   type ModelSelection,
+  type ProjectContainerConfig,
   type ProjectIconOverride,
   ProjectId,
   type ProjectScript,
@@ -26,6 +27,7 @@ export interface ProjectCreateCommand {
   readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly container?: ProjectContainerConfig | null;
 }
 
 export interface ProjectMetaUpdateCommand {
@@ -41,6 +43,8 @@ export interface ProjectMetaUpdateCommand {
   readonly projectIcon?: ProjectIconOverride | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  /** A config replaces the old one; null turns it back into a host project. */
+  readonly container?: ProjectContainerConfig | null;
   readonly pinned?: boolean;
   readonly archived?: boolean;
 }
@@ -170,6 +174,7 @@ export function planProjectCommand(input: {
           ...(command.trackedFolders === undefined || command.trackedFolders.length === 0
             ? {}
             : { trackedFolders: command.trackedFolders }),
+          ...(command.container == null ? {} : { container: command.container }),
           createdAt: occurredAt,
           updatedAt: occurredAt,
         },
@@ -220,6 +225,7 @@ export function planProjectCommand(input: {
           ...(command.trackedFolders === undefined
             ? {}
             : { trackedFolders: command.trackedFolders }),
+          ...(command.container === undefined ? {} : { container: command.container }),
           // Repeating a pin or archive keeps the original time.
           ...(command.pinned === undefined
             ? {}

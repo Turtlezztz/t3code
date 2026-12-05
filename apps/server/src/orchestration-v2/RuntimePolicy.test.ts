@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   type ManagedPolicySummary,
+  ProjectContainerError,
   type ModelSelection,
   type OrchestrationV2AppThread,
   ProjectId,
@@ -17,6 +18,8 @@ import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { acpPermissionDisposition } from "@t3tools/provider-acp/server/clientPolicy";
+import type { ContainerExecTarget } from "@t3tools/provider-core/server/ContainerExec";
+import * as ProjectContainers from "../container/ProjectContainers.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -37,6 +40,7 @@ function makeThread(input: {
   readonly now: DateTime.Utc;
   readonly worktreePath: string | null;
   readonly runtimeMode?: RuntimeMode;
+  readonly workspaceScope?: ReadonlyArray<string>;
 }): OrchestrationV2AppThread {
   const threadId = ThreadId.make("thread:runtime-policy");
   return {
@@ -51,6 +55,7 @@ function makeThread(input: {
     interactionMode: "default",
     branch: null,
     worktreePath: input.worktreePath,
+    ...(input.workspaceScope === undefined ? {} : { workspaceScope: input.workspaceScope }),
     activeProviderThreadId: null,
     lineage: {
       parentThreadId: null,
@@ -92,16 +97,51 @@ const trackedWorkspace = {
   extraRoots: ["/elsewhere/docs"],
 };
 
+// A scoped thread starts in its first folder and reaches the rest.
+const scopedWorkspace = {
+  folders: [{ name: "docs", path: "/elsewhere/docs", isGitRepository: false }],
+  extraRoots: ["/elsewhere/docs"],
+  cwd: "/project-root/api",
+};
+
 const layerWorkspaceFoldersTest = Layer.mock(WorkspaceFolders.WorkspaceFolders)({
   forThread: (input) =>
-    Effect.succeed(input.worktreePath === null ? trackedWorkspace : noWorkspace),
+    Effect.succeed(
+      input.worktreePath !== null
+        ? noWorkspace
+        : input.workspaceScope == null
+          ? trackedWorkspace
+          : scopedWorkspace,
+    ),
 });
+
+const containerTarget: ContainerExecTarget = {
+  dockerPath: "/usr/local/bin/docker",
+  containerName: "t3code-project",
+  user: "501:20",
+  home: "/containers/project/home",
+  claudeConfigDir: "/containers/logins/claude",
+  codexHome: "/containers/logins/codex",
+  loopbackHost: "host.docker.internal",
+};
+
+const layerContainers = (
+  ensureForProject: ProjectContainers.ProjectContainers["Service"]["ensureForProject"],
+) =>
+  Layer.effect(
+    ProjectContainers.ProjectContainers,
+    Effect.map(ProjectContainers.ProjectContainers, (hostOnly) =>
+      ProjectContainers.ProjectContainers.of({ ...hostOnly, ensureForProject }),
+    ),
+  ).pipe(Layer.provide(ProjectContainers.layerHostOnly()));
 
 const layerWithPolicy = (
   policy?: ManagedPolicySummary,
   layerWorkspaceFolders: Layer.Layer<WorkspaceFolders.WorkspaceFolders> = layerWorkspaceFoldersTest,
+  layerProjectContainers: Layer.Layer<ProjectContainers.ProjectContainers> = ProjectContainers.layerHostOnly(),
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
+    Layer.provide(layerProjectContainers),
     Layer.provide(ServerSettings.layerTest({}, policy)),
     Layer.provide(layerWorkspaceFolders),
     Layer.provide(
@@ -128,6 +168,7 @@ const layerWithPolicy = (
             projectIcon: null,
             scripts: [],
             trackedFolders: [],
+            container: null,
             pinnedAt: null,
             archivedAt: null,
             createdAt: "2026-06-21T00:00:00.000Z",
@@ -218,6 +259,76 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
 
       assert.deepEqual((yield* resolve(null)).workspace, trackedWorkspace);
       assert.notProperty(yield* resolve("/work"), "workspace");
+    }),
+  );
+
+  it.effect("starts a scoped thread in its first folder and grants only the rest", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const resolved = yield* policy.resolve({
+        thread: makeThread({
+          now: yield* DateTime.now,
+          worktreePath: null,
+          workspaceScope: ["/project-root/api", "/elsewhere/docs"],
+        }),
+        modelSelection,
+      });
+
+      assert.equal(resolved.cwd, "/project-root/api");
+      assert.deepEqual(resolved.workspace, {
+        folders: scopedWorkspace.folders,
+        extraRoots: scopedWorkspace.extraRoots,
+      });
+      // A host project runs on the host.
+      assert.notProperty(resolved, "container");
+    }),
+  );
+});
+
+it.layer(
+  layerWithPolicy(
+    undefined,
+    layerWorkspaceFoldersTest,
+    layerContainers(() => Effect.succeedSome(containerTarget)),
+  ),
+)("RuntimePolicyV2 in a Docker project", (it) => {
+  it.effect("runs the turn in the project's container", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const resolved = yield* policy.resolve({
+        thread: makeThread({ now: yield* DateTime.now, worktreePath: null }),
+        modelSelection,
+      });
+
+      assert.deepEqual(resolved.container, containerTarget);
+      assert.equal(resolved.cwd, "/project-root");
+    }),
+  );
+});
+
+it.layer(
+  layerWithPolicy(
+    undefined,
+    layerWorkspaceFoldersTest,
+    layerContainers(() =>
+      Effect.fail(
+        new ProjectContainerError({ operation: "start", detail: "Docker is not running." }),
+      ),
+    ),
+  ),
+)("RuntimePolicyV2 when a Docker project's container cannot start", (it) => {
+  it.effect("fails the turn with the container's reason instead of running on the host", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const refused = yield* policy
+        .resolve({
+          thread: makeThread({ now: yield* DateTime.now, worktreePath: null }),
+          modelSelection,
+        })
+        .pipe(Effect.flip);
+
+      assert.equal(refused._tag, "RuntimePolicyResolveError");
+      assert.include(refused.message, "Docker is not running.");
     }),
   );
 });

@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import * as ServerConfig from "../../../config.ts";
@@ -69,7 +70,11 @@ const PreviewStatusTool = Tool.make("preview_status", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("drive the host's preview browser"),
+  );
 
 // `url` already covers websites, so open only adds the dev-server target.
 const EnvironmentPortTarget = BrowserNavigationTarget.members[1];
@@ -87,7 +92,11 @@ const PreviewOpenTool = browserTool(
     dependencies,
   })
     .annotate(Tool.Title, "Open browser preview")
-    .annotate(Tool.Destructive, false),
+    .annotate(Tool.Destructive, false)
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewDialogTool = browserTool(
@@ -98,7 +107,12 @@ const PreviewDialogTool = browserTool(
     success: PreviewAutomationStatus,
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Resolve browser dialog"),
+  })
+    .annotate(Tool.Title, "Resolve browser dialog")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewNavigateTool = safeBrowserTool(
@@ -109,7 +123,12 @@ const PreviewNavigateTool = safeBrowserTool(
     success: PreviewAutomationStatus,
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Navigate browser preview"),
+  })
+    .annotate(Tool.Title, "Navigate browser preview")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewResizeTool = safeBrowserTool(
@@ -122,7 +141,11 @@ const PreviewResizeTool = safeBrowserTool(
     dependencies,
   })
     .annotate(Tool.Title, "Resize browser viewport")
-    .annotate(Tool.Idempotent, true),
+    .annotate(Tool.Idempotent, true)
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewSetAppearanceTool = safeBrowserTool(
@@ -138,7 +161,11 @@ const PreviewSetAppearanceTool = safeBrowserTool(
     dependencies,
   })
     .annotate(Tool.Title, "Set preview appearance")
-    .annotate(Tool.Idempotent, true),
+    .annotate(Tool.Idempotent, true)
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 // Not read-only: save=true writes the screenshot to disk.
@@ -162,7 +189,12 @@ export const PreviewSnapshotTool = safeBrowserTool(
     success: Schema.Union([PreviewAutomationSnapshot, PreviewAutomationSnapshotMetadata]),
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Inspect browser page"),
+  })
+    .annotate(Tool.Title, "Inspect browser page")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewActTool = browserTool(
@@ -176,7 +208,12 @@ const PreviewActTool = browserTool(
     ]),
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Act in preview page"),
+  })
+    .annotate(Tool.Title, "Act in preview page")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 /** Wrap non-objects: MCP requires object structuredContent, and Claude Code rejects invalid results entirely. */
@@ -195,7 +232,12 @@ const PreviewEvaluateTool = browserTool(
     success: PreviewEvaluateResult,
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Evaluate JavaScript in preview"),
+  })
+    .annotate(Tool.Title, "Evaluate JavaScript in preview")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewWaitForTool = readonlyBrowserTool(
@@ -206,7 +248,12 @@ const PreviewWaitForTool = readonlyBrowserTool(
     success: PreviewActionResult,
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Wait for preview page condition"),
+  })
+    .annotate(Tool.Title, "Wait for preview page condition")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewRecordingStartTool = safeBrowserTool(
@@ -220,7 +267,12 @@ const PreviewRecordingStartTool = safeBrowserTool(
     }),
     failure: PreviewToolFailure,
     dependencies,
-  }).annotate(Tool.Title, "Start browser recording"),
+  })
+    .annotate(Tool.Title, "Start browser recording")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 const PreviewRecordingStopTool = safeBrowserTool(
@@ -231,7 +283,12 @@ const PreviewRecordingStopTool = safeBrowserTool(
     success: Schema.Struct({ ...PreviewAutomationRecordingArtifact.fields, ...presentationFields }),
     failure: PreviewToolFailure,
     dependencies: [...dependencies, FileSystem.FileSystem, ServerConfig.ServerConfig],
-  }).annotate(Tool.Title, "Stop browser recording"),
+  })
+    .annotate(Tool.Title, "Stop browser recording")
+    .annotate(
+      ContainerCallerFence.ContainerCallers,
+      ContainerCallerFence.host("drive the host's preview browser"),
+    ),
 );
 
 export const PreviewToolkit = Toolkit.make(

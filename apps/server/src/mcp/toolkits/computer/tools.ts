@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ContainerCallerFence from "../../ContainerCallerFence.ts";
 import * as ComputerUse from "../../../computerUse/ComputerUse.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -50,7 +51,11 @@ export const ComputerScreenshotTool = Tool.make("computer_screenshot", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse)
   // Listed only when the user turned computer use on, so loading them up front costs nothing else.
-  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("see the user's screen"),
+  );
 
 const ComputerActTool = Tool.make("computer_act", {
   description: `Use the user's Mac as they would: click, double_click, right_click or drag at ${COORDINATES}, type text into the focused field, or press a key. The user sees it happen. Use files, shell and preview tools where they fit; this is for apps they cannot reach.`,
@@ -82,7 +87,11 @@ const ComputerActTool = Tool.make("computer_act", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse)
   // Listed only when the user turned computer use on, so loading them up front costs nothing else.
-  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("control the user's computer"),
+  );
 
 const ComputerPointTool = Tool.make("computer_point", {
   description: `Show the user where something is: an orange pointer with an optional label appears on their screen at ${COORDINATES} for a few seconds. It does not click. To guide the user through steps, set waitForClick and point at each step after they click the last one.`,
@@ -112,7 +121,11 @@ const ComputerPointTool = Tool.make("computer_point", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessComputerUse)
   // Listed only when the user turned computer use on, so loading them up front costs nothing else.
-  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(
+    ContainerCallerFence.ContainerCallers,
+    ContainerCallerFence.host("point at the user's screen"),
+  );
 
 export const ComputerScreenshotToolkit = Toolkit.make(ComputerScreenshotTool);
 

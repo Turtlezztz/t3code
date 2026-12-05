@@ -42,7 +42,12 @@ export interface ThreadWorkspace {
   readonly folders: ReadonlyArray<ThreadFolder>;
   /** Paths of the folders outside the thread's cwd, which an agent needs granted to reach. */
   readonly extraRoots: ReadonlyArray<string>;
+  /** Set when the thread's scope puts it in one of its folders instead of the project folder. */
+  readonly cwd?: string;
 }
+
+/** The tracked folders a thread in the project folder was limited to. Absent or null: all. */
+export type ThreadWorkspaceScope = ReadonlyArray<string> | null | undefined;
 
 const EMPTY_WORKSPACE: ThreadWorkspace = { folders: [], extraRoots: [] };
 // Each one costs a status per turn.
@@ -58,6 +63,8 @@ export class WorkspaceFolders extends Context.Service<
     readonly forThread: (input: {
       readonly projectId: ProjectId;
       readonly worktreePath: string | null;
+      /** Only read for a thread in the project folder; a task folder is its own scope. */
+      readonly workspaceScope?: ThreadWorkspaceScope;
     }) => Effect.Effect<ThreadWorkspace, WorkspaceFoldersError>;
     /**
      * Submodules checked out inside the thread's cwd or its folders. Their repository owns how
@@ -66,6 +73,8 @@ export class WorkspaceFolders extends Context.Service<
     readonly submodules: (input: {
       readonly projectId: ProjectId;
       readonly worktreePath: string | null;
+      /** The `forThread` cwd of a scoped thread. */
+      readonly cwd?: string | undefined;
       /** The thread's `forThread` folders; passed in so the project is walked once. */
       readonly folders: ReadonlyArray<ThreadFolder>;
     }) => Effect.Effect<ReadonlyArray<ThreadFolder>, WorkspaceFoldersError>;
@@ -555,6 +564,35 @@ const make = Effect.gen(function* () {
     return { folders, extraRoots: [...new Set(outside.flat())] };
   });
 
+  // The scope is where the agent is pointed and what it is granted, not a filesystem boundary:
+  // the project's other folders stay on the same disk (or in the same container) as before.
+  // A scoped folder the project no longer tracks, or that is gone, is skipped; null when none is left.
+  const forScope = Effect.fnUntraced(function* (
+    tracked: ReadonlyArray<ProjectTrackedFolder>,
+    scope: ReadonlyArray<string>,
+  ) {
+    const byPath = new Map(tracked.map((folder) => [path.resolve(folder.path), folder]));
+    const chosen = [...new Set(scope.flatMap((entry) => byPath.get(path.resolve(entry)) ?? []))];
+    const present = (yield* classifyAll(chosen)).filter((folder) => folder.state !== "missing");
+    const [first, ...rest] = present;
+    if (first === undefined) return null;
+    const cwd = yield* realPath(first.path);
+    const folders = rest.map((folder) => ({
+      name: folder.name,
+      path: folder.path,
+      isGitRepository: folder.state === "git",
+    }));
+    const outside = yield* Effect.forEach(
+      folders,
+      (folder) =>
+        realPath(folder.path).pipe(
+          Effect.map((real) => (isWithinRoot(path, real, cwd) ? [] : [folder.path, real])),
+        ),
+      { concurrency: DETECTION_CONCURRENCY },
+    );
+    return { folders, extraRoots: [...new Set(outside.flat())], cwd: first.path };
+  });
+
   const forThread: WorkspaceFolders["Service"]["forThread"] = Effect.fn(
     "WorkspaceFolders.forThread",
   )(function* (input) {
@@ -573,6 +611,14 @@ const make = Effect.gen(function* () {
     const project = yield* readProject(input.projectId);
     const tracked = yield* foldersOf(project);
     if (tracked.length === 0) return EMPTY_WORKSPACE;
+    if (input.workspaceScope != null && input.workspaceScope.length > 0) {
+      const scoped = yield* forScope(tracked, input.workspaceScope);
+      if (scoped !== null) return scoped;
+      yield* Effect.logWarning(
+        "None of the thread's scoped folders is tracked and present; it works in the project folder.",
+        { projectId: input.projectId, workspaceScope: input.workspaceScope },
+      );
+    }
     const folders = (yield* classifyAll(tracked)).flatMap((folder) =>
       folder.state === "missing"
         ? []
@@ -599,10 +645,17 @@ const make = Effect.gen(function* () {
       Effect.map((project) => path.resolve(project.workspaceRoot)),
       Effect.option,
     );
-    const own = input.worktreePath === null ? null : path.resolve(input.worktreePath);
+    const own =
+      input.worktreePath !== null
+        ? path.resolve(input.worktreePath)
+        : input.cwd === undefined
+          ? null
+          : path.resolve(input.cwd);
     const root = own ?? Option.getOrNull(projectRoot);
     if (root === null) return [];
-    const identity = Option.getOrElse(projectRoot, () => root);
+    // A scoped thread's cwd is a tracked folder, so its submodules are named by where they are.
+    const identity =
+      input.worktreePath === null && own !== null ? own : Option.getOrElse(projectRoot, () => root);
     return yield* submodulesOf([
       { path: root, identity },
       ...input.folders.flatMap((folder) =>

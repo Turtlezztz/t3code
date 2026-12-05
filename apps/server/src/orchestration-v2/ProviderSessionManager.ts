@@ -155,6 +155,14 @@ export const delegatedTaskWillWake = (records: {
     );
   });
 
+/** Why a thread's agent session cannot follow its project into or out of a container. */
+export const movedSessionMessage = (openedIn: string | null, runsIn: string | null) =>
+  openedIn === null
+    ? "This thread's project now runs in a Docker container, but this conversation's agent session was started on this computer. An agent session cannot move into a container, so start a new thread to continue there."
+    : runsIn === null
+      ? "This thread's project no longer runs in a Docker container, but this conversation's agent session was started inside one. An agent session cannot move out of a container, so start a new thread to continue on this computer."
+      : "This thread's project now runs in a different Docker container than the one this conversation's agent session was started in. An agent session cannot move between containers, so start a new thread to continue.";
+
 export const ProviderSessionReleaseReason = Schema.Literals([
   "idle_timeout",
   "runtime_error",
@@ -194,6 +202,27 @@ export class ProviderSessionOpenError extends Schema.TaggedError<ProviderSession
   override get message(): string {
     return `Failed to open provider instance ${this.instanceId} session ${this.providerSessionId}.`;
   }
+}
+
+// `seedDevReplayInstance`'s instance. Imported, its module would bring every driver in.
+const DEV_REPLAY_INSTANCE_ID = "devReplay";
+
+export const PROVIDER_UNSUPPORTED_IN_CONTAINER =
+  "This provider cannot run inside Docker projects yet. Use Claude or Codex for this project.";
+
+/**
+ * Why a session cannot open for a Docker project, before anything is spawned: only adapters that
+ * run their agent in the container may, and the dev replay agent, which runs nothing.
+ */
+function containerSupportError(input: {
+  readonly adapter: Pick<ProviderAdapter.ProviderAdapterV2["Service"], "runsInContainers">;
+  readonly instanceId: ProviderInstanceId;
+  readonly runtimePolicy: Pick<ProviderAdapter.ProviderAdapterV2RuntimePolicy, "container">;
+}): string | undefined {
+  if (input.runtimePolicy.container === undefined) return undefined;
+  if (input.adapter.runsInContainers === true) return undefined;
+  if (input.instanceId === DEV_REPLAY_INSTANCE_ID) return undefined;
+  return PROVIDER_UNSUPPORTED_IN_CONTAINER;
 }
 
 export class ProviderSessionLookupError extends Schema.TaggedError<ProviderSessionLookupError>()(
@@ -354,6 +383,8 @@ interface LiveSessionEntry {
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
+  /** The Docker project container the session's agent runs in; null on the host. */
+  readonly containerName: string | null;
   readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly eventSubscribers: Ref.Ref<
@@ -3485,6 +3516,34 @@ export const layerWithOptions = (
               };
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
+                // A session runs where it was opened; attaching would run this thread there.
+                const containerName = input.runtimePolicy.container?.containerName ?? null;
+                if (existing.containerName !== containerName) {
+                  const cause = movedSessionMessage(existing.containerName, containerName);
+                  // Nothing else uses it, so its process on the old side ends now.
+                  if ([...existing.attachedThreadIds].every((id) => id === input.threadId)) {
+                    yield* releaseEntry({
+                      providerSessionId: input.providerSessionId,
+                      reason: "manual_shutdown",
+                      detail: cause,
+                    }).pipe(
+                      Effect.catchCause((releaseCause) =>
+                        Effect.logWarning(
+                          "orchestration-v2.provider-session-moved-release-failed",
+                          {
+                            providerSessionId: input.providerSessionId,
+                            cause: releaseCause,
+                          },
+                        ),
+                      ),
+                    );
+                  }
+                  return yield* new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId,
+                    providerSessionId: input.providerSessionId,
+                    cause,
+                  });
+                }
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
@@ -3505,6 +3564,18 @@ export const layerWithOptions = (
 
               const adapter = yield* lookupAdapter(target);
               yield* checkDriver(target, adapter.driver);
+              const unsupportedContainer = containerSupportError({
+                adapter,
+                instanceId: input.modelSelection.instanceId,
+                runtimePolicy: input.runtimePolicy,
+              });
+              if (unsupportedContainer !== undefined) {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause: unsupportedContainer,
+                });
+              }
               const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
               const prepared = yield* prepareMcpSession(
                 input.threadId,
@@ -3593,6 +3664,7 @@ export const layerWithOptions = (
                 supportsMultipleProviderThreads:
                   runtime.providerSession.capabilities.sessions
                     .supportsMultipleProviderThreadsPerSession,
+                containerName: input.runtimePolicy.container?.containerName ?? null,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,

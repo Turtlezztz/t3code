@@ -22,6 +22,7 @@ Use the **"Applying settings for …"** selector at the top of Settings (web/des
 
 - **Icons**: In **Settings → Projects**, set an icon, emoji, monogram, or image (applies across checkouts). Without one, T3 Code generates a two-character monogram (or single CJK character) from the project name.
 - **Multiple repositories**: See [Projects with several repositories](./multi-repo-projects.md).
+- **Docker container**: Run a project's agents and terminals in a container from its **Container** section. See [Docker projects](./docker-projects.md).
 
 ## Worktree settings
 

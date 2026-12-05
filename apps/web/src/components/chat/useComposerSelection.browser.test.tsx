@@ -103,6 +103,7 @@ function Picker(props: {
     setPendingServerThreadEnvModeEntry: () => {},
     setPendingServerThreadStartFromOriginByThreadId: () => {},
     scheduleComposerFocus: () => {},
+    openProjectContainerSettings: null,
   });
   return (
     <button

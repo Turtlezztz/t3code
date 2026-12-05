@@ -801,6 +801,99 @@ it.layer(layerTest)("ProjectService", (it) => {
     }),
   );
 
+  it.effect("turns a project into a Docker project and back, refusing what cannot run", () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.ProjectService;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const ubuntu = { distro: "ubuntu", architecture: "native" } as const;
+      const debian = { distro: "debian", architecture: "arm64", publishedPorts: [3000] } as const;
+      const projectId = ProjectId.make("project:docker");
+      const onLinux = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(Effect.provideService(HostProcess.Platform, "linux"));
+      const update = (
+        key: string,
+        change: Omit<ProjectService.ProjectUpdateInput, "commandId" | "projectId">,
+      ) =>
+        onLinux(
+          service.update({
+            commandId: CommandId.make(`command:docker:${key}`),
+            projectId,
+            ...change,
+          }),
+        );
+
+      const created = yield* onLinux(
+        service.create({
+          commandId: CommandId.make("command:docker:create"),
+          projectId,
+          title: "Docker",
+          workspaceRoot: "/work/docker",
+          container: ubuntu,
+        }),
+      );
+      assert.deepStrictEqual(created.container, ubuntu);
+      assert.deepStrictEqual((yield* update("rename", { title: "Renamed" })).container, ubuntu);
+
+      const experimental = yield* update("debian-off", { container: debian }).pipe(Effect.flip);
+      assert.equal(experimental._tag, "ProjectInvalidError");
+      assert.include(experimental.message, "Settings → Labs");
+      yield* settings.updateSettings({ dockerExperimentalDistros: true });
+      assert.deepStrictEqual((yield* update("debian-on", { container: debian })).container, debian);
+      yield* settings.updateSettings({ dockerExperimentalDistros: false });
+
+      const ports = yield* update("ports", {
+        container: { ...ubuntu, publishedPorts: [3000, 5173, 3000] },
+      }).pipe(Effect.flip);
+      assert.equal(ports._tag, "ProjectInvalidError");
+      assert.include(ports.message, "Port 3000 is published twice");
+
+      const windows = yield* service
+        .update({
+          commandId: CommandId.make("command:docker:windows"),
+          projectId,
+          container: ubuntu,
+        })
+        .pipe(Effect.provideService(HostProcess.Platform, "win32"), Effect.flip);
+      assert.equal(windows._tag, "ProjectInvalidError");
+      assert.include(windows.message, "Windows");
+
+      assert.deepStrictEqual(
+        Option.getOrThrow(yield* service.getById(projectId)).container,
+        debian,
+      );
+      assert.isNull((yield* update("host", { container: null })).container);
+      // Turning it back into a host project works on any host.
+      const host = yield* service
+        .update({
+          commandId: CommandId.make("command:docker:host-again"),
+          projectId,
+          container: null,
+        })
+        .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+      assert.isNull(host.container);
+
+      // A folder holding the home folder or T3 Code's data is never mounted whole.
+      const home = yield* HostProcess.HomeDirectory;
+      const wideHome = yield* onLinux(
+        service.create({
+          commandId: CommandId.make("command:docker:home"),
+          projectId: ProjectId.make("project:docker:home"),
+          title: "Home",
+          workspaceRoot: home,
+          container: ubuntu,
+        }),
+      ).pipe(Effect.flip);
+      assert.equal(wideHome._tag, "ProjectInvalidError");
+      assert.include(wideHome.message, "too wide to share");
+      const aboveHome = yield* update("above-home", {
+        workspaceRoot: home.slice(0, home.lastIndexOf("/")) || "/",
+        container: ubuntu,
+      }).pipe(Effect.flip);
+      assert.equal(aboveHome._tag, "ProjectInvalidError");
+      assert.include(aboveHome.message, "too wide to share");
+    }),
+  );
+
   it.effect("replays a workspace conflict after the workspace frees up", () =>
     Effect.gen(function* () {
       const service = yield* ProjectService.ProjectService;

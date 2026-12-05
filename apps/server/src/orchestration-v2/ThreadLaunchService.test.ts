@@ -166,6 +166,7 @@ interface HarnessOptions {
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
   ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>;
   readonly isGitRepository?: CheckpointStore.CheckpointStore["Service"]["isGitRepository"];
+  readonly trackedFolders?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
 }
 
 function makeHarness(options: HarnessOptions = {}) {
@@ -228,7 +229,7 @@ function makeHarness(options: HarnessOptions = {}) {
       getById: (id) =>
         Effect.succeed(
           id === projectId
-            ? Option.some(project)
+            ? Option.some({ ...project, trackedFolders: options.trackedFolders ?? [] })
             : id === otherProjectId
               ? Option.some(otherProject)
               : Option.none(),
@@ -237,6 +238,7 @@ function makeHarness(options: HarnessOptions = {}) {
       workspaceScanDirectory: () => Effect.die("unused"),
       snapshot: Effect.die("unused"),
       getShell: () => Effect.die("unused"),
+      refreshFolders: () => Effect.void,
       listShells: () => Effect.die("unused"),
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
@@ -324,6 +326,7 @@ function makeHarness(options: HarnessOptions = {}) {
               projectIcon: null,
               scripts: project.scripts,
               trackedFolders: [],
+              container: null,
               pinnedAt: null,
               archivedAt: null,
               createdAt: project.createdAt,
@@ -1361,6 +1364,61 @@ it.effect("records the checkout's branch on a root launch that names none", () =
     const threads = yield* ThreadManagement.ThreadManagementService;
     const { thread } = yield* threads.getThreadProjection(launched.threadId);
     assert.equal(thread.branch, "fix/checkout-total");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("records the folders a root launch is limited to and refuses one not tracked", () => {
+  const harness = makeHarness({
+    trackedFolders: [
+      { name: "api", path: "/repo/api" },
+      { name: "docs", path: "/elsewhere/docs" },
+    ],
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:scoped",
+        thread: "thread:launch:scoped",
+        workspace: {
+          type: "root",
+          repositories: [
+            { path: "/elsewhere/docs/" },
+            { path: "/repo/api" },
+            { path: "/elsewhere/docs" },
+          ],
+        },
+      }),
+    );
+    const { thread } = yield* threads.getThreadProjection(launched.threadId);
+    // In the order asked for, the first being the cwd, as the project spells them.
+    assert.deepEqual(thread.workspaceScope, ["/elsewhere/docs", "/repo/api"]);
+    assert.deepEqual((yield* threads.getThreadShell(launched.threadId))?.workspaceScope, [
+      "/elsewhere/docs",
+      "/repo/api",
+    ]);
+
+    const untracked = {
+      type: "root" as const,
+      repositories: [{ path: "/repo/api" }, { path: "/repo/other" }],
+    };
+    const refused = yield* launches
+      .checkWorktreeBase({ projectId, workspaceStrategy: untracked })
+      .pipe(Effect.flip);
+    assert.equal(refused._tag, "TaskFolderError");
+    assert.equal(refused.message, '"/repo/other" is not a tracked folder of project "Project".');
+    const failed = yield* launches
+      .launch(
+        launchInput({
+          command: "command:launch:untracked",
+          thread: "thread:launch:untracked",
+          workspace: untracked,
+        }),
+      )
+      .pipe(Effect.flip);
+    assert.equal(failed._tag, "ThreadLaunchError");
+    assert.isNull(yield* threads.getThreadShell(ThreadId.make("thread:launch:untracked")));
   }).pipe(Effect.provide(harness.layer));
 });
 
@@ -3053,6 +3111,7 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
             ),
           ),
         checkWorktreeBase: launches.checkWorktreeBase,
+        resolveWorkspaceScope: launches.resolveWorkspaceScope,
         isNonGitProject: launches.isNonGitProject,
         childWorktreeRepositories: launches.childWorktreeRepositories,
         resolveClientWorkspaceStrategy: launches.resolveClientWorkspaceStrategy,

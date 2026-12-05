@@ -46,12 +46,14 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
   archiveThread,
+  createProject,
   forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
+  updateProject,
 } from "./commands.ts";
 
 const layerTestRandom = Layer.succeed(
@@ -170,6 +172,36 @@ describe("V2 environment commands", () => {
         { type: "queued-run.start", commandId: "send-selected", threadId, runId: "selected" },
         { type: "queue.resume", commandId: "resume-queue", threadId },
       ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("sends a project's container on create and update, null included", () =>
+    Effect.gen(function* () {
+      const projects: ProjectMutation[] = [];
+      const supervisor = yield* makeSupervisor({ commands: [], projects });
+      const projectId = ProjectId.make("project-docker");
+      const container = { distro: "ubuntu", architecture: "native" } as const;
+      yield* createProject({
+        commandId: CommandId.make("create-docker"),
+        projectId,
+        title: "Docker",
+        workspaceRoot: "/workspace/docker",
+        container,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* updateProject({
+        commandId: CommandId.make("host-again"),
+        projectId,
+        container: null,
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      yield* updateProject({
+        commandId: CommandId.make("rename"),
+        projectId,
+        title: "Renamed",
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(projects[0]).toMatchObject({ type: "project.create", container });
+      expect(projects[1]).toMatchObject({ type: "project.update", container: null });
+      expect(projects[2]).not.toHaveProperty("container");
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

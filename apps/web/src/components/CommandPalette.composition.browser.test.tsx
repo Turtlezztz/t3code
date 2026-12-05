@@ -19,6 +19,7 @@ import { moveDraftToProject } from "../lib/moveDraftToProject";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
+import { projectContainerEnvironment } from "../state/projectContainers";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { AsyncResult } from "effect/reactivity";
@@ -40,6 +41,8 @@ const scopes = vi.hoisted(() => ({
   openDraft: vi.fn<() => Promise<void>>(),
   addProject: vi.fn<() => Promise<{ _tag: "Success"; value: Partial<EnvironmentProject> }>>(),
   waitForProject: vi.fn<() => Promise<EnvironmentProject | undefined>>(),
+  dockerStatus: undefined as unknown,
+  startContainer: vi.fn(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
   scopes.denied = deniedScope;
@@ -55,6 +58,8 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   });
   scopes.isBrowsePending = isBrowsePending;
   scopes.waitForProject.mockReset().mockResolvedValue(undefined);
+  scopes.dockerStatus = undefined;
+  scopes.startContainer.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
 };
 const githubAvailable = {
   versionControlSystems: [],
@@ -115,7 +120,9 @@ vi.mock("../state/use-atom-command", () => ({
         ? scopes.addProject
         : command === projectEnvironment.moveThreadWorkspace
           ? scopes.moveWorkspace
-          : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
+          : command === projectContainerEnvironment.start
+            ? scopes.startContainer
+            : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
@@ -192,12 +199,18 @@ vi.mock("../state/query", async (original) => ({
         environmentId: EnvironmentId.make("remote"),
         input: { partialPath },
       });
+    const dockerStatus = projectContainerEnvironment.dockerStatus({
+      environmentId: EnvironmentId.make("local"),
+      input: {},
+    });
     const data =
-      scopes.hasRemote && atom === remoteBrowse("/remote/")
-        ? { parentPath: "/remote", entries: [{ name: "app", fullPath: "/remote/app" }] }
-        : scopes.hasRemote && atom === remoteBrowse("/remote/app/")
-          ? { parentPath: "/remote/app", entries: [] }
-          : scopes.sourceControl;
+      atom === dockerStatus
+        ? scopes.dockerStatus
+        : scopes.hasRemote && atom === remoteBrowse("/remote/")
+          ? { parentPath: "/remote", entries: [{ name: "app", fullPath: "/remote/app" }] }
+          : scopes.hasRemote && atom === remoteBrowse("/remote/app/")
+            ? { parentPath: "/remote/app", entries: [] }
+            : scopes.sourceControl;
     return { data, isLoading: false, isPending: scopes.isBrowsePending };
   },
 }));
@@ -618,4 +631,68 @@ it("looks up a corrected repository name after the pending reply for the old one
   expect(scopes.lookupRepository).toHaveBeenLastCalledWith(
     expect.objectContaining({ input: { provider: "github", repository: "example/corrected" } }),
   );
+});
+
+describe("Docker project", () => {
+  const dockerStatus = (available: boolean) => ({
+    available,
+    version: available ? "29.0.0" : null,
+    architecture: "arm64",
+    reason: available ? null : "Docker is not running. Start Docker Desktop and try again.",
+    defaultProjectsDirectory: "/workspace/docker",
+  });
+
+  it("creates the project with ports from Enter presses and starts its container", async () => {
+    setup();
+    scopes.dockerStatus = dockerStatus(true);
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openCommandPalette({ open: "add-project" }));
+    await page.getByText("Docker project", { exact: true }).click();
+    const input = page.getByRole("combobox");
+    await input.fill("My App");
+    await expect.element(page.getByText("Native (arm64)", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Creates /workspace/docker/my-app")).toBeVisible();
+
+    await page.getByText("Published ports", { exact: true }).click();
+    await input.fill("3000, 3000");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Port 3000 is listed twice.");
+    await expect.element(page.getByRole("button", { name: "Done (Enter)" })).toBeDisabled();
+    await input.fill("3000 5173");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(input).toHaveValue("My App");
+    await expect.element(page.getByText("3000, 5173", { exact: true })).toBeVisible();
+
+    await userEvent.keyboard("{Enter}");
+    await expect.element(input).toHaveValue("/workspace/docker/my-app");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(input).not.toBeInTheDocument();
+    expect(scopes.addProject).toHaveBeenCalledExactlyOnceWith({
+      environmentId,
+      input: expect.objectContaining({
+        title: "My App",
+        workspaceRoot: "/workspace/docker/my-app",
+        createWorkspaceRootIfMissing: true,
+        container: { distro: "ubuntu", architecture: "native", publishedPorts: [3000, 5173] },
+      }),
+    });
+    const created = vi.mocked(scopes.addProject).mock.calls[0] as unknown as [
+      { input: { projectId: string } },
+    ];
+    expect(scopes.startContainer).toHaveBeenCalledExactlyOnceWith({
+      environmentId,
+      input: { projectId: created[0].input.projectId },
+    });
+    expect(scopes.openDraft).toHaveBeenCalledOnce();
+  });
+
+  it("shows why Docker cannot be used instead of hiding the choice", async () => {
+    setup();
+    scopes.dockerStatus = dockerStatus(false);
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openCommandPalette({ open: "add-project" }));
+    await expect.element(page.getByText(/^Docker is not running/)).toBeVisible();
+    expect(page.getByRole("option", { name: /^Docker project/ }).query()).toBeNull();
+    await page.getByText("Docker project", { exact: true }).click();
+    await expect.element(page.getByText("Local folder", { exact: true })).toBeVisible();
+  });
 });

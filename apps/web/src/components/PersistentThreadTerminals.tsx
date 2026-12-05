@@ -6,7 +6,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
+import { projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
+import { threadWorkingFolder } from "../lib/threadWorkingFolder";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useMessages } from "gt-react";
 import { memo, useEffect } from "react";
@@ -139,9 +140,10 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
   const cwd =
     launchContext?.cwd ??
     (project
-      ? projectScriptCwd({
-          project: { cwd: project.workspaceRoot },
+      ? threadWorkingFolder({
           worktreePath: effectiveWorktreePath,
+          workspaceScope: serverThread?.workspaceScope ?? draftThread?.workspaceScope,
+          workspaceRoot: project.workspaceRoot,
         })
       : null);
   const runtimeEnv = project
@@ -292,6 +294,7 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
     threadId: threadRef.threadId,
   });
   const threadWorktreePath = serverThread?.worktreePath ?? draftThread?.worktreePath ?? null;
+  const threadWorkspaceScope = serverThread?.workspaceScope ?? draftThread?.workspaceScope;
   const activeSummary =
     knownTerminalSessions?.find((session) => session.target.terminalId === surface.activeTerminalId)
       ?.state.summary ?? null;
@@ -303,7 +306,13 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
   const cwd =
     launchContext?.cwd ??
     activeSummary?.cwd ??
-    (project ? projectScriptCwd({ project: { cwd: project.workspaceRoot }, worktreePath }) : null);
+    (project
+      ? threadWorkingFolder({
+          worktreePath,
+          workspaceScope: threadWorkspaceScope,
+          workspaceRoot: project.workspaceRoot,
+        })
+      : null);
   const runtimeEnv = project
     ? projectScriptRuntimeEnv({ project: { cwd: project.workspaceRoot }, worktreePath })
     : {};
@@ -324,9 +333,10 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
       cwd:
         launchContext?.cwd ??
         summary?.cwd ??
-        projectScriptCwd({
-          project: { cwd: project.workspaceRoot },
+        threadWorkingFolder({
           worktreePath: terminalWorktreePath,
+          workspaceScope: threadWorkspaceScope,
+          workspaceRoot: project.workspaceRoot,
         }),
       worktreePath: terminalWorktreePath,
       runtimeEnv: projectScriptRuntimeEnv({
