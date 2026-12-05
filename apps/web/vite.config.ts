@@ -374,6 +374,8 @@ export default defineConfig(({ command, mode }) => {
     experimental: {
       bundledDev,
     },
+    // Dev serves source as written; Safari cannot parse `using` declarations, which a build lowers.
+    ...(command === "serve" ? { oxc: { target: "es2024" } } : {}),
     server: {
       host,
       port,
