@@ -80,6 +80,8 @@ vp run dist:desktop:win
 
 Run `vp run dist:desktop:artifact --help` for `--arch`, `--signed`, and `--keep-stage`.
 
+On macOS, `vp run dist:desktop:install` signs the newest `release/` zip with your Apple Development certificate and installs it to `/Applications`. The stable signature keeps Screen Recording and Accessibility grants across rebuilds; set `T3CODE_SIGN_IDENTITY` to pick a certificate.
+
 ### Linux AppImage prerequisites
 
 Build on Linux (the browser-secret helper links against `libsecret`). Install Rust stable (`rustup`), C/C++ build tools, `libsecret` dev headers, `pkg-config`, ImageMagick, and Electron runtime libs (`gtk3`, `nss`, `alsa`, `gbm`):
