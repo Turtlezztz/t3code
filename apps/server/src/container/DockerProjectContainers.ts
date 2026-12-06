@@ -60,6 +60,12 @@ import * as ServerSettings from "../serverSettings.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { dockerWorktreesDirectory, managedWorktreesDirectories } from "../worktreesDirectory.ts";
+import { ContainerActivity } from "./ContainerActivity.ts";
+import {
+  CONTAINER_IDLE_STOP_AFTER,
+  makeIdleTracker,
+  type ActivityReading,
+} from "./ContainerIdle.ts";
 import { ContainerPaths } from "./ContainerPaths.ts";
 import {
   directoryNameProblem,
@@ -95,6 +101,12 @@ import { ProjectContainers } from "./ProjectContainers.ts";
 export interface DockerProjectContainersOptions {
   /** Prefixes the image repository and container names; tests use their own. */
   readonly namePrefix?: string;
+  /** How long a running container may stay inactive before it is stopped; tests use seconds. */
+  readonly idleStopAfter?: Duration.Input;
+  /** How often running containers are checked for inactivity. */
+  readonly idleCheckEvery?: Duration.Input;
+  /** Runs after every inactivity check, so a test can wait for one. */
+  readonly afterIdleCheck?: Effect.Effect<void>;
 }
 
 const AGENTS: ReadonlyArray<ProjectContainerAgent> = ["claude", "codex"];
@@ -113,6 +125,9 @@ const OWNERSHIP_TTL_MS = 2_000;
 const OWNERSHIP_CACHE_MAX = 4_096;
 const STALE_NOTE = "Restart the container to apply changed settings.";
 const REPOSITORY_PAGES_MAX = 5;
+const IDLE_CHECK_EVERY = Duration.minutes(1);
+// A check that cannot read the activity in this long counts the project as active.
+const IDLE_READ_TIMEOUT = "30 seconds";
 // Where a Docker CLI installed outside the server's PATH usually lives.
 const DOCKER_CLI_DIRECTORIES = (home: string) => [
   "/usr/local/bin",
@@ -132,6 +147,12 @@ const clamp = (text: string, max: number) => {
 const clampDetail = (text: string | null) =>
   text === null ? null : clamp(text, PROJECT_CONTAINER_DETAIL_MAX_LENGTH);
 const clampError = (text: string) => clamp(text, PROJECT_CONTAINER_ERROR_MAX_LENGTH);
+
+const describeDuration = (input: Duration.Input) => {
+  const seconds = Math.round(Duration.toSeconds(input));
+  const [amount, unit] = seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"];
+  return `${amount} ${unit}${amount === 1 ? "" : "s"}`;
+};
 
 const failure = (operation: ProjectContainerError["operation"], detail: string, cause?: unknown) =>
   new ProjectContainerError({
@@ -200,6 +221,7 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
   const settings = yield* ServerSettings.ServerSettingsService;
   const events = yield* OrchestrationEventStore.OrchestrationEventStore;
   const sql = yield* SqlClient.SqlClient;
+  const activity = yield* ContainerActivity;
   const platform = yield* HostProcess.Platform;
   const hostHome = yield* HostProcess.HomeDirectory;
   const hostEnv = yield* HostProcess.Environment;
@@ -379,6 +401,10 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
   const notes = new Map<ProjectId, string>();
   // Running containers created with other settings: they keep running until restarted.
   const stale = new Set<ProjectId>();
+  // Stopped for inactivity: their snapshot says so until they start again.
+  const idleStopped = new Set<ProjectId>();
+  const idleStopAfter = options.idleStopAfter ?? CONTAINER_IDLE_STOP_AFTER;
+  const idleNote = clampDetail(`Stopped after ${describeDuration(idleStopAfter)} of inactivity.`);
   const runningDetail = (projectId: ProjectId) =>
     clampDetail(
       [stale.has(projectId) ? STALE_NOTE : null, notes.get(projectId) ?? null]
@@ -799,6 +825,7 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
     const projectId = prepared.project.projectId;
     const { spec } = prepared;
     busy.add(projectId);
+    idleStopped.delete(projectId);
     yield* Effect.gen(function* () {
       yield* update(projectId, {
         image: prepared.build.tag,
@@ -961,6 +988,23 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
 
   const provisioning = new Map<ProjectId, Provisioning>();
 
+  const idle = makeIdleTracker<ProjectId>(idleStopAfter);
+  // Completes when an idle stop that has begun ends, stopped or not.
+  const idleStopping = new Map<ProjectId, Deferred.Deferred<void>>();
+  /**
+   * Counts the project as active while `effect` runs. Marked before it waits for an idle stop
+   * already under way, so that stop either sees it and keeps the container, or finishes first
+   * and `effect` starts the container again.
+   */
+  const whileActive = <A, E, R>(projectId: ProjectId, effect: Effect.Effect<A, E, R>) =>
+    idle.whileBusy(
+      projectId,
+      Effect.suspend(() => {
+        const stopping = idleStopping.get(projectId);
+        return stopping === undefined ? effect : Effect.andThen(Deferred.await(stopping), effect);
+      }),
+    );
+
   /**
    * The project's one start (or a rebuild, which queues behind it), run detached from every
    * caller, so a client leaving mid-build does not leave half an image.
@@ -1039,12 +1083,11 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
     if (project === null || project.container === null || project.container === undefined) {
       return Option.none();
     }
+    const dockerProject = project as ProjectStore.ProjectRow & {
+      readonly container: ProjectContainerConfig;
+    };
     return Option.some(
-      yield* ensurePrepared(
-        yield* prepare(
-          project as ProjectStore.ProjectRow & { readonly container: ProjectContainerConfig },
-        ),
-      ),
+      yield* whileActive(projectId, Effect.flatMap(prepare(dockerProject), ensurePrepared)),
     );
   });
 
@@ -1169,6 +1212,13 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
   )(function* (cwd) {
     const project = yield* projectForPath(cwd);
     if (project === null) return Option.none();
+    return yield* whileActive(project.projectId, ensureOwned(project, cwd));
+  });
+
+  const ensureOwned = Effect.fn("DockerProjectContainers.ensureOwned")(function* (
+    project: ProjectStore.ProjectRow & { readonly container: ProjectContainerConfig },
+    cwd: string,
+  ) {
     const prepared = yield* prepare(project);
     // Such as a worktree made before worktrees moved into the project's own folder.
     const lexical = path.resolve(cwd);
@@ -1212,35 +1262,43 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
   const start: ProjectContainers["Service"]["start"] = Effect.fn("DockerProjectContainers.start")(
     function* (projectId) {
       const project = yield* requireDockerProject(projectId);
-      yield* waitForContainer(project);
+      yield* whileActive(projectId, waitForContainer(project));
       return { applied: true };
     },
   );
 
+  /** Stops the container when it runs. Runs under the project's lock. */
+  const stopLocked = Effect.fn("DockerProjectContainers.stopLocked")(function* (
+    projectId: ProjectId,
+    reason: "asked" | "idle",
+  ) {
+    const name = containerName(projectId, config.stateDir, namePrefix);
+    yield* cancelSignIn(projectId);
+    const state = yield* inspectContainer(name);
+    if (state === null || state.stateMarker !== marker || !state.running) return false;
+    yield* dockerOk("stop", ["stop", "--time", "5", name], "The container could not be stopped", {
+      timeout: "60 seconds",
+    });
+    stale.delete(projectId);
+    if (reason === "idle") idleStopped.add(projectId);
+    else idleStopped.delete(projectId);
+    yield* update(projectId, {
+      phase: "stopped",
+      detail: reason === "idle" ? idleNote : null,
+      error: null,
+    });
+    return true;
+  });
+
   const stop: ProjectContainers["Service"]["stop"] = Effect.fn("DockerProjectContainers.stop")(
     function* (projectId) {
-      const project = yield* requireDockerProject(projectId);
-      const name = containerName(project.projectId, config.stateDir, namePrefix);
+      yield* requireDockerProject(projectId);
       return yield* locks.withLock(
         projectId,
         Effect.gen(function* () {
-          yield* cancelSignIn(projectId);
-          const state = yield* inspectContainer(name);
-          if (state === null || state.stateMarker !== marker || !state.running) {
-            yield* refreshProjects;
-            return { applied: false };
-          }
-          yield* dockerOk(
-            "stop",
-            ["stop", "--time", "5", name],
-            "The container could not be stopped",
-            {
-              timeout: "60 seconds",
-            },
-          );
-          stale.delete(projectId);
-          yield* update(projectId, { phase: "stopped", detail: null, error: null });
-          return { applied: true };
+          const applied = yield* stopLocked(projectId, "asked");
+          if (!applied) yield* refreshProjects;
+          return { applied };
         }),
       );
     },
@@ -1250,8 +1308,13 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
     "DockerProjectContainers.rebuild",
   )(function* (projectId) {
     const project = yield* requireDockerProject(projectId);
-    const prepared = yield* prepare(project);
-    yield* Deferred.await((yield* provision(prepared, true)).done);
+    yield* whileActive(
+      projectId,
+      Effect.gen(function* () {
+        const prepared = yield* prepare(project);
+        yield* Deferred.await((yield* provision(prepared, true)).done);
+      }),
+    );
     return { applied: true };
   });
 
@@ -1271,6 +1334,7 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
   )(function* (projectId) {
     const applied = yield* locks.withLock(projectId, removeContainer(projectId));
     stale.delete(projectId);
+    idleStopped.delete(projectId);
     const project = yield* readProject(projectId);
     // Only a deleted project loses its container's home, and with it the GitHub sign-in.
     if (project === null) yield* removeDeletedHomes;
@@ -1382,6 +1446,7 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
       } else {
         stale.delete(project.projectId);
       }
+      if (container?.running !== false) idleStopped.delete(project.projectId);
       const current = (yield* Ref.get(snapshots)).get(project.projectId);
       const failedBefore = current?.phase === "failed";
       yield* update(project.projectId, {
@@ -1396,7 +1461,12 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
         ...(container === undefined ? {} : { error: null }),
         // After a server restart the snapshot only learns the image from the container.
         ...(container === undefined || container.image === "" ? {} : { image: container.image }),
-        detail: container?.running === true ? runningDetail(project.projectId) : null,
+        detail:
+          container?.running === true
+            ? runningDetail(project.projectId)
+            : idleStopped.has(project.projectId)
+              ? idleNote
+              : null,
         ...(yield* readAccounts(projectHome(project.projectId))),
       });
     }
@@ -1703,6 +1773,158 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
     return { path: destination };
   });
 
+  const activeWhile =
+    <I extends ProjectId | { readonly projectId: ProjectId }, A, E>(
+      operation: (input: I) => Effect.Effect<A, E>,
+    ) =>
+    (input: I) =>
+      whileActive(typeof input === "string" ? input : input.projectId, operation(input));
+
+  /**
+   * A run in progress in one of the project's threads, from dispatch until it finished, waits on
+   * the person included, or background work (subagents, background shells) it left going. A live
+   * agent process is not activity: an idle Codex app-server stays up between turns.
+   */
+  const runsActive = (projectId: ProjectId) =>
+    sql<{ readonly active: number }>`
+      SELECT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads AS thread
+        WHERE thread.project_id = ${projectId} AND thread.deleted_at IS NULL AND (
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs AS run
+            WHERE run.thread_id = thread.thread_id
+              AND run.status IN ('preparing', 'starting', 'running', 'waiting')
+          )
+          OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider_thread
+            WHERE provider_thread.thread_id = thread.thread_id
+              AND CASE WHEN json_valid(provider_thread.payload_json)
+                THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0
+                ELSE 0 END
+          )
+        )
+      ) AS active
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map((rows) => rows[0]?.active === 1),
+    );
+
+  /** What keeps the project active right now; null when that cannot be found out. */
+  const readActivity = Effect.fn("DockerProjectContainers.readActivity")(
+    function* (projectId: ProjectId) {
+      const signIn = signIns.get(projectId);
+      if (
+        provisioning.has(projectId) ||
+        busy.has(projectId) ||
+        (signIn !== undefined && !(yield* Deferred.isDone(signIn.result)))
+      ) {
+        return { activeNow: true, lastActivityAt: null } satisfies ActivityReading;
+      }
+      const [running, terminals] = yield* Effect.all(
+        [
+          runsActive(projectId),
+          activity.terminals(containerName(projectId, config.stateDir, namePrefix)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      return {
+        activeNow: running || terminals.commandRunning,
+        lastActivityAt: terminals.lastInputOrOutputAt,
+      } satisfies ActivityReading;
+    },
+    // Never stop on a guess: a lookup that fails or hangs counts as activity.
+    (effect, projectId) =>
+      effect.pipe(
+        Effect.timeoutOption(IDLE_READ_TIMEOUT),
+        Effect.map(Option.getOrNull),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not tell whether a project container is in use", {
+            projectId,
+            cause,
+          }).pipe(Effect.as(null)),
+        ),
+      ),
+  );
+
+  /** Stops the container if it is still inactive once the project's lock is held. */
+  const stopIfIdle = Effect.fn("DockerProjectContainers.stopIfIdle")(function* (
+    projectId: ProjectId,
+  ) {
+    yield* locks.withLock(
+      projectId,
+      Effect.gen(function* () {
+        const stopping = Deferred.makeUnsafe<void>();
+        // Set before the last look, so whatever arrives after it waits for the stop to end.
+        idleStopping.set(projectId, stopping);
+        yield* Effect.gen(function* () {
+          if (!(yield* idle.observe(projectId, yield* readActivity(projectId)))) return;
+          if (yield* stopLocked(projectId, "idle")) {
+            yield* Effect.logInfo("Stopped an inactive project container", { projectId });
+          }
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => idleStopping.delete(projectId)).pipe(
+              Effect.andThen(Deferred.succeed(stopping, undefined)),
+            ),
+          ),
+        );
+      }),
+    );
+  });
+
+  const checkIdle = Effect.gen(function* () {
+    if ((yield* dockerProjects).length === 0) {
+      yield* idle.retain(new Set());
+      return;
+    }
+    const listed = yield* dockerOk(
+      "docker",
+      [
+        "ps",
+        "--no-trunc",
+        "--filter",
+        `label=${LABEL_STATE}=${marker}`,
+        "--format",
+        `{{.Names}}\t{{.Label "${LABEL_PROJECT}"}}`,
+      ],
+      "Docker could not list the containers",
+    );
+    const running = new Set(
+      listed
+        .split("\n")
+        .map((line) => line.trim().split("\t")[1] ?? "")
+        .filter((projectId) => projectId !== "") as Array<ProjectId>,
+    );
+    yield* idle.retain(running);
+    for (const projectId of running) {
+      if (yield* idle.observe(projectId, yield* readActivity(projectId))) {
+        yield* stopIfIdle(projectId).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not stop an inactive project container", {
+              projectId,
+              cause,
+            }),
+          ),
+        );
+      }
+    }
+  }).pipe(
+    // Docker not running is reported elsewhere; the next check tries again.
+    Effect.catchCause((cause) =>
+      Effect.logDebug("Could not check project containers for inactivity", { cause }),
+    ),
+    Effect.withSpan("DockerProjectContainers.checkIdle"),
+  );
+
+  if (platform !== "win32") {
+    yield* Effect.sleep(options.idleCheckEvery ?? IDLE_CHECK_EVERY).pipe(
+      Effect.andThen(checkIdle),
+      Effect.andThen(options.afterIdleCheck ?? Effect.void),
+      Effect.forever,
+      Effect.forkIn(scope, { startImmediately: true }),
+    );
+  }
+
   return ProjectContainers.of({
     ensureForProject,
     ensureForPath,
@@ -1713,12 +1935,13 @@ export const make = Effect.fn("DockerProjectContainers.make")(function* (
     stop,
     rebuild,
     remove,
-    gitHubSignInStart,
-    gitHubSignInWait,
+    // The person's own requests keep the container from its idle stop while they run.
+    gitHubSignInStart: activeWhile(gitHubSignInStart),
+    gitHubSignInWait: activeWhile(gitHubSignInWait),
     gitHubSignInCancel,
-    gitHubSignOut,
-    listRepositories,
-    addRepository,
+    gitHubSignOut: activeWhile(gitHubSignOut),
+    listRepositories: activeWhile(listRepositories),
+    addRepository: activeWhile(addRepository),
   });
 });
 

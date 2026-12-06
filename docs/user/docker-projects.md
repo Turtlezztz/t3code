@@ -46,7 +46,11 @@ For a new chat in the project folder, the folder control next to the workspace p
 
 ## Start, stop and rebuild
 
-Sending a message or opening a terminal starts a stopped container. In the project's **Container** settings:
+Sending a message or opening a terminal starts a stopped container.
+
+A running container stops on its own after 10 minutes without activity, and starts again the next time you send a message or open a terminal. Activity is an agent working in any chat of the project (including while it waits for your approval or a model's answer), a command running in one of its terminals (a dev server, a build, a project script), or typing into or output from a terminal. Background processes started outside a terminal, such as a server an agent launched with `nohup`, do not keep it running.
+
+In the project's **Container** settings:
 
 - **Stop** ends everything running inside. Nothing is lost.
 - **Rebuild** removes the container and builds its image again with fresh base images.

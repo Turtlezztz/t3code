@@ -134,8 +134,17 @@ it("starts a stopped container once per visit, and not again after someone stops
 
   await setContainer(snapshot("running"));
   await expect.element(screen.getByText("Container stopped")).not.toBeInTheDocument();
-  await setContainer(snapshot("stopped"));
+  // Stopped on the server after a stretch of inactivity, the strip says why and offers Start.
+  await setContainer(snapshot("stopped", "Stopped after 10 minutes of inactivity."));
   await expect.element(screen.getByText("Container stopped")).toBeVisible();
+  await expect
+    .element(
+      screen.getByText(
+        "Stopped after 10 minutes of inactivity. It starts when you send a message.",
+      ),
+    )
+    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Start" })).toBeVisible();
   expect(mocked.start).toHaveBeenCalledTimes(1);
 });
 

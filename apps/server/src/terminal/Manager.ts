@@ -43,7 +43,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderInstanceId,
-  type ProjectContainerError,
+  ProjectContainerError,
 } from "@t3tools/contracts";
 import { makeKeyedCoalescingWorker } from "@t3tools/shared/KeyedCoalescingWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -83,6 +83,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
+import { ContainerActivity } from "../container/ContainerActivity.ts";
 import * as ProjectContainers from "../container/ProjectContainers.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
@@ -341,6 +342,8 @@ interface TerminalSessionState {
   updatedAt: string;
   eventSequence: number;
   inputCount: number;
+  /** When someone last typed into it or it printed output (epoch ms), for a container's idle stop. */
+  lastInputOrOutputAt: number | null;
   cols: number;
   rows: number;
   process: PtyAdapter.PtyProcess | null;
@@ -3171,6 +3174,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           if (sanitized.visibleText.length > 0) {
             session.history.append(sanitized.visibleText);
           }
+          session.lastInputOrOutputAt = clock.currentTimeMillisUnsafe();
           const eventStamp = advanceEventSequence(session);
 
           return {
@@ -3948,6 +3952,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         updatedAt: yield* nowIso,
         eventSequence: 0,
         inputCount: 0,
+        lastInputOrOutputAt: null,
         cols,
         rows,
         process: null,
@@ -4459,6 +4464,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         Effect.try({
           try: () => {
             session.inputCount += 1;
+            session.lastInputOrOutputAt = clock.currentTimeMillisUnsafe();
             process.write(PtyAdapter.ptyInput(data, binary));
           },
           catch: writeError,
@@ -4751,6 +4757,42 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         Effect.orElseSucceed(() => session.hasRunningSubprocess),
       );
     return Option.isSome(yield* Effect.findFirst(running, isActive));
+  });
+
+  // Whether the terminals in a Docker project's container keep it from its idle stop. Inspected
+  // now rather than read from the last poll, which looks at quiet terminals only now and then.
+  yield* (yield* ContainerActivity).install({
+    terminals: Effect.fn("terminal.containerActivity")(function* (containerName: string) {
+      const sessions = [...(yield* readManagerState).sessions.values()].filter(
+        (session) => session.container?.target.containerName === containerName,
+      );
+      const lastInputOrOutputAt = sessions.reduce<number | null>(
+        (latest, session) =>
+          session.lastInputOrOutputAt === null
+            ? latest
+            : Math.max(latest ?? session.lastInputOrOutputAt, session.lastInputOrOutputAt),
+        null,
+      );
+      const running = sessions.filter(
+        (session): session is TerminalSessionState & { pid: number } =>
+          session.status === "running" && Number.isInteger(session.pid),
+      );
+      if (running.length === 0) return { commandRunning: false, lastInputOrOutputAt };
+      const { inspect } = yield* acquireSessionInspector(PROCESS_TABLE_QUERY_TIMEOUT, running);
+      const busy = yield* Effect.findFirst(running, (session) =>
+        inspect(session).pipe(Effect.map((result) => result.hasRunningSubprocess)),
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectContainerError({
+              operation: "exec",
+              detail: "Could not tell whether a terminal runs a command.",
+              cause,
+            }),
+        ),
+      );
+      return { commandRunning: Option.isSome(busy), lastInputOrOutputAt };
+    }),
   });
 
   return TerminalManager.of({

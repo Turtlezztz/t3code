@@ -84,6 +84,22 @@ work inside it: `ensure*` and `start` use it as it is and its snapshot says "Res
 to apply changed settings." A stopped one with a different hash is recreated on its next start, and
 `rebuild` always recreates.
 
+## Idle stop
+
+A running container stops after a stretch of inactivity, judged from what the server knows, never
+from processes inside: an agent waiting minutes on a model uses no CPU, and an idle Codex
+app-server stays alive between turns, so neither liveness nor load says anything. The runtime owns
+the decision ([`ContainerIdle`](../../apps/server/src/container/ContainerIdle.ts)) and asks, once
+a minute per running container: runs and pending background work in the projections, the terminal
+manager's process check and last input/output through
+[`ContainerActivity`](../../apps/server/src/container/ContainerActivity.ts) (it sits above the
+runtime, so it fills that slot as `ContainerPaths` is filled the other way), and its own
+operations. `ensure*` counts; `ownsPath`, snapshot refreshes and subscriptions must not, or an open
+client would keep every container alive. A lookup that fails counts as activity. The stop
+re-checks under the project's lock after marking itself in progress, and every counted operation
+marks itself busy before waiting for a stop under way, so a turn racing the stop either keeps the
+container or starts it again.
+
 ## Ending an exec
 
 Killing the `docker exec` client does not stop the process inside the container. Every long-lived

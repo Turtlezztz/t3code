@@ -1,17 +1,25 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProjectId, TaskFolderError, type ProjectContainerSnapshot } from "@t3tools/contracts";
+import {
+  ProjectContainerError,
+  ProjectId,
+  TaskFolderError,
+  type ProjectContainerSnapshot,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -21,6 +29,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { dockerWorktreesDirectory } from "../worktreesDirectory.ts";
+import { ContainerActivity, type ContainerTerminalActivity } from "./ContainerActivity.ts";
 import { ContainerPaths, makeServer } from "./ContainerPaths.ts";
 import * as DockerProjectContainers from "./DockerProjectContainers.ts";
 import { containerName, stateMarker } from "./dockerRecipe.ts";
@@ -130,8 +139,17 @@ const setup = Effect.gen(function* () {
   return { harness, bin };
 });
 
-const layerFor = (harness: Harness, bin: string, paths = makeServer()) =>
-  DockerProjectContainers.layer({ namePrefix: PREFIX }).pipe(
+const layerFor = (
+  harness: Harness,
+  bin: string,
+  paths = makeServer(),
+  idle: Omit<DockerProjectContainers.DockerProjectContainersOptions, "namePrefix"> = {},
+  terminals: (
+    containerName: string,
+  ) => Effect.Effect<ContainerTerminalActivity, ProjectContainerError> = () =>
+    Effect.succeed({ commandRunning: false, lastInputOrOutputAt: null }),
+) =>
+  DockerProjectContainers.layer({ namePrefix: PREFIX, ...idle }).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectStore.ProjectStoreV2)({
@@ -171,20 +189,25 @@ const layerFor = (harness: Harness, bin: string, paths = makeServer()) =>
         }),
         ServerSettings.layerTest(),
         ServerConfig.layerTest(harness.baseDir, harness.baseDir),
-        Layer.effectDiscard(
-          Effect.flatMap(
-            SqlClient.SqlClient,
-            (sql) =>
-              sql`CREATE TABLE orchestration_v2_projection_threads (payload_json TEXT, project_id TEXT, deleted_at TEXT)`,
-          ),
-        ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
         Layer.succeed(ContainerPaths, paths),
+        Layer.succeed(ContainerActivity, { terminals, install: () => Effect.void }),
         Layer.succeed(HostProcess.Environment, {
           ...process.env,
           PATH: `${bin}:${process.env.PATH ?? ""}`,
         }),
         Layer.succeed(HostProcess.Platform, "darwin"),
       ),
+    ),
+    // The projections the idle check reads; tests write runs into them.
+    Layer.provideMerge(
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, payload_json TEXT, project_id TEXT, deleted_at TEXT)`;
+          yield* sql`CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT)`;
+          yield* sql`CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT)`;
+        }),
+      ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
     ),
     Layer.provideMerge(ProcessRunner.layer),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -361,5 +384,124 @@ it.effect("lets one of two clones into the same folder win, and keeps its checko
       assert.strictEqual(results.filter((result) => result._tag === "Success").length, 1);
       assert.isTrue(yield* fs.exists(path.join(harness.workspaceRoot, "api", ".git")));
     }).pipe(Effect.provide(layerFor(harness, bin)));
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+/** A running container of this install with its settings, and a way to run one idle check. */
+const idleSetup = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { harness, bin } = yield* setup;
+  const { stateDir } = yield* ServerConfig.ServerConfig.pipe(
+    Effect.provide(ServerConfig.layerTest(harness.baseDir, harness.baseDir)),
+  );
+  const name = containerName(projectId, stateDir, PREFIX);
+  yield* fs.writeFileString(path.join(harness.state, "name"), name);
+  yield* fs.writeFileString(path.join(harness.state, "project"), projectId);
+  yield* fs.writeFileString(
+    path.join(harness.state, "container"),
+    `true\tsettings\t${stateMarker(stateDir)}\n`,
+  );
+  const checked = yield* Queue.unbounded<void>();
+  const options = {
+    idleStopAfter: "10 minutes",
+    idleCheckEvery: "10 minutes",
+    afterIdleCheck: Queue.offer(checked, undefined).pipe(Effect.asVoid),
+  } as const;
+  const check = TestClock.adjust("10 minutes").pipe(Effect.andThen(Queue.take(checked)));
+  const stops = harness.log.pipe(
+    Effect.map((log) => log.filter((line) => line.startsWith("stop ")).length),
+  );
+  return { harness, bin, options, check, stops };
+});
+
+it.effect("stops a container inactive for the whole window and says why until it starts", () =>
+  Effect.gen(function* () {
+    const { harness, bin, options, check, stops } = yield* idleSetup;
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectContainers;
+      // A server that just started gives a running container a whole window first.
+      yield* check;
+      assert.strictEqual(yield* stops, 0);
+      yield* check;
+      assert.strictEqual(yield* stops, 1);
+      const stopped = yield* snapshot(service);
+      assert.strictEqual(stopped?.phase, "stopped");
+      assert.strictEqual(stopped?.detail, "Stopped after 10 minutes of inactivity.");
+
+      // The next turn starts it again, and the reason goes.
+      Option.getOrThrow(yield* service.ensureForProject(projectId));
+      const started = yield* snapshot(service);
+      assert.strictEqual(started?.phase, "running");
+      assert.isNull(started?.detail ?? null);
+    }).pipe(Effect.provide(layerFor(harness, bin, makeServer(), options)));
+  }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+);
+
+it.effect("keeps a container in use: a run, a failed lookup, a turn arriving at the stop", () =>
+  Effect.gen(function* () {
+    const { harness, bin, options, check, stops } = yield* idleSetup;
+    const terminals = yield* Ref.make<
+      Effect.Effect<ContainerTerminalActivity, ProjectContainerError>
+    >(Effect.succeed({ commandRunning: false, lastInputOrOutputAt: null }));
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectContainers;
+      const sql = yield* SqlClient.SqlClient;
+      yield* check;
+
+      // A run waiting on a model for the whole window keeps it.
+      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('t1', '{}', ${projectId}, NULL)`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES ('t1', 'running')`;
+      yield* check;
+      yield* check;
+      assert.strictEqual(yield* stops, 0);
+
+      // So does background work the finished run left going.
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_threads VALUES ('t1', '{"pendingBackgroundTasks":[{"taskId":"b1"}]}')`;
+      yield* check;
+      yield* check;
+      assert.strictEqual(yield* stops, 0);
+      yield* sql`DELETE FROM orchestration_v2_projection_provider_threads`;
+
+      // A lookup that fails never stops it.
+      yield* Ref.set(
+        terminals,
+        Effect.fail(new ProjectContainerError({ operation: "exec", detail: "timed out" })),
+      );
+      yield* check;
+      yield* check;
+      assert.strictEqual(yield* stops, 0);
+
+      // A turn resolving its container between the decision and the stop wins.
+      const calls = yield* Ref.make(0);
+      const turn = yield* Ref.make<Fiber.Fiber<unknown, ProjectContainerError> | null>(null);
+      yield* Ref.set(
+        terminals,
+        Effect.gen(function* () {
+          if ((yield* Ref.updateAndGet(calls, (count) => count + 1)) === 2) {
+            yield* Ref.set(
+              turn,
+              yield* service
+                .ensureForProject(projectId)
+                .pipe(Effect.forkDetach({ startImmediately: true })),
+            );
+          }
+          return { commandRunning: false, lastInputOrOutputAt: null };
+        }),
+      );
+      yield* check;
+      assert.strictEqual(yield* Ref.get(calls), 2);
+      yield* Fiber.join((yield* Ref.get(turn))!);
+      assert.strictEqual(yield* stops, 0);
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const container = yield* fs.readFileString(path.join(harness.state, "container"));
+      assert.isTrue(container.startsWith("true\t"));
+    }).pipe(
+      Effect.provide(
+        layerFor(harness, bin, makeServer(), options, () => Effect.flatten(Ref.get(terminals))),
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
 );

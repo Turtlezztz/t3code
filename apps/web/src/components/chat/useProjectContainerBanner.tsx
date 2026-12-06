@@ -41,6 +41,18 @@ function ProjectContainerProgress({ project }: { readonly project: ProjectRefInp
   return container?.detail ?? null;
 }
 
+/** Why the container stopped when the server says, such as after a stretch of inactivity. */
+function ProjectContainerStopped(props: {
+  readonly project: ProjectRefInput;
+  readonly restart: string;
+}) {
+  const container = useProjectContainer(
+    scopeProjectRef(props.project.environmentId, props.project.id),
+  );
+  const reason = container?.phase === "stopped" ? container.detail : null;
+  return reason === null ? props.restart : `${reason} ${props.restart}`;
+}
+
 /** Why the container failed, or why Docker is unavailable, as the server reported it. */
 function ProjectContainerProblem({ project }: { readonly project: ProjectRefInput }) {
   const container = useProjectContainer(scopeProjectRef(project.environmentId, project.id));
@@ -217,7 +229,12 @@ export function useProjectContainerBanner(
           ...base,
           variant: "default",
           title: gt`Container stopped`,
-          description: gt`It starts when you send a message.`,
+          description: (
+            <ProjectContainerStopped
+              project={project}
+              restart={gt`It starts when you send a message.`}
+            />
+          ),
           actions: startButton("start"),
         };
       case "failed":

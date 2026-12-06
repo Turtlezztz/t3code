@@ -162,6 +162,7 @@ import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
+import * as ContainerActivity from "./container/ContainerActivity.ts";
 import * as ContainerPaths from "./container/ContainerPaths.ts";
 import * as DockerProjectContainers from "./container/DockerProjectContainers.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -1479,6 +1480,8 @@ const layerMakeServer = Layer.unwrap(
       Layer.provide(VcsProcess.layer),
       // Below every Git spawn point, VcsProcess's included; the live ProjectContainers fills it.
       Layer.provideMerge(ContainerPaths.layerServer),
+      // The terminal manager fills it, the live ProjectContainers asks it before an idle stop.
+      Layer.provideMerge(ContainerActivity.layerServer),
       Layer.provideMerge(AgentScopeLive.layer),
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),

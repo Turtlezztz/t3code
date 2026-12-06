@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { expect } from "vite-plus/test";
 
+import * as ContainerActivity from "../container/ContainerActivity.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
   CONTAINER_LOGIN_SHELL_SCRIPT,
@@ -73,7 +74,8 @@ const ok = (stdout = ""): ProcessRunner.ProcessRunOutput => ({
 
 const makeFixture = Effect.fnUntraced(function* (input: {
   readonly resolveContainer?: Parameters<typeof makeWithOptions>[0]["resolveContainer"];
-  readonly processTable?: () => string;
+  /** The container's process table; null when asking for it fails. */
+  readonly processTable?: () => string | null;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -83,6 +85,7 @@ const makeFixture = Effect.fnUntraced(function* (input: {
   const spawns: Array<SpawnCall> = [];
   const processes: Array<ReturnType<typeof fakeProcess>> = [];
   const runs: Array<ProcessRunner.ProcessRunInput> = [];
+  const activity = ContainerActivity.makeServer();
   const manager = yield* makeWithOptions({
     logsDir: path.join(root, "logs"),
     env: { PATH: "/usr/bin:/bin", SHELL: "/bin/sh", HOME: "/Users/me", SECRET_TOKEN: "host" },
@@ -105,17 +108,23 @@ const makeFixture = Effect.fnUntraced(function* (input: {
     ...(input.resolveContainer === undefined ? {} : { resolveContainer: input.resolveContainer }),
   }).pipe(
     Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provideService(ContainerActivity.ContainerActivity, activity),
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: (run) =>
         Effect.sync(() => {
           runs.push(run);
-          return ok(run.args.includes("-c") ? (input.processTable?.() ?? "") : "");
+          const table = !run.args.includes("-c")
+            ? ""
+            : input.processTable === undefined
+              ? ""
+              : input.processTable();
+          return table === null ? { ...ok(), code: ChildProcessSpawner.ExitCode(1) } : ok(table);
         }),
     }),
   );
   const events: Array<TerminalEvent> = [];
   yield* manager.subscribe((event) => Effect.sync(() => events.push(event)));
-  return { manager, cwd, spawns, processes, runs, events };
+  return { manager, cwd, spawns, processes, runs, events, activity };
 });
 
 it.layer(NodeServices.layer)("terminals of Docker projects", (it) => {
@@ -257,22 +266,39 @@ it.layer(NodeServices.layer)("terminals of Docker projects", (it) => {
   it.effect("asks the container whether the shell runs a command", () =>
     Effect.gen(function* () {
       let execId = "";
+      let busy: boolean | null = true;
       const fixture = yield* makeFixture({
         resolveContainer: () => Effect.succeedSome(target),
         processTable: () =>
-          [
-            `${execId} 17 (bash) S 0 17 17 34816 23 4194560`,
-            `${execId} 23 (sleep) S 17 23 17 34816 23 4194304`,
-            `t3-terminal-other 40 (bash) S 0 40 40 34817 40 4194560`,
-          ].join("\n"),
+          busy === null
+            ? null
+            : [
+                `${execId} 17 (bash) S 0 17 17 34816 ${busy ? 23 : 17} 4194560`,
+                ...(busy ? [`${execId} 23 (sleep) S 17 23 17 34816 23 4194304`] : []),
+                `t3-terminal-other 40 (bash) S 0 40 40 34817 40 4194560`,
+              ].join("\n"),
       });
-      yield* fixture.manager.open({
-        threadId: "thread-1",
-        terminalId: "default",
-        cwd: fixture.cwd,
-      });
+      const terminal = { threadId: "thread-1", terminalId: "default" };
+      yield* fixture.manager.open({ ...terminal, cwd: fixture.cwd });
       execId = execIdOf(fixture.spawns[0]!.args);
       expect(yield* fixture.manager.hasActiveSubprocess({ threadId: "thread-1" })).toBe(true);
+
+      // The container's idle stop asks the same question, and when someone last typed.
+      const activity = fixture.activity.terminals(target.containerName);
+      expect(yield* activity).toEqual({ commandRunning: true, lastInputOrOutputAt: null });
+      busy = false;
+      yield* fixture.manager.write({ ...terminal, data: "ls\r" });
+      const quiet = yield* activity;
+      expect(quiet.commandRunning).toBe(false);
+      expect(quiet.lastInputOrOutputAt).not.toBeNull();
+      // Not knowing is not idle.
+      busy = null;
+      expect((yield* Effect.flip(activity)).operation).toBe("exec");
+      // Another container's terminals say nothing about this one.
+      expect(yield* fixture.activity.terminals("t3code-project-other")).toEqual({
+        commandRunning: false,
+        lastInputOrOutputAt: null,
+      });
     }),
   );
 });

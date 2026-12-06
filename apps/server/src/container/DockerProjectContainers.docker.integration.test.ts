@@ -18,13 +18,16 @@ import {
   type ContainerExecTarget,
 } from "@t3tools/provider-core/server/ContainerExec";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -36,7 +39,10 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TerminalManager from "../terminal/Manager.ts";
+import * as NodePtyAdapter from "../terminal/NodePtyAdapter.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as ContainerActivity from "./ContainerActivity.ts";
 import * as DockerProjectContainers from "./DockerProjectContainers.ts";
 import { imageBuild } from "./dockerRecipe.ts";
 import { ProjectContainers } from "./ProjectContainers.ts";
@@ -45,6 +51,7 @@ const enabled = process.env.DOCKER_INTEGRATION_TESTS === "1";
 const scratchParent = process.env.A2_SCRATCH;
 const rebuild = process.env.A2_REBUILD === "1";
 const PREFIX = "t3code-f1-test";
+const IDLE_PREFIX = "t3code-idle-test";
 const projectId = ProjectId.make("f1-docker-test");
 const deletedProjectId = ProjectId.make("f1-deleted-test");
 
@@ -88,8 +95,10 @@ const harness = (
   baseDir: string,
   row: Ref.Ref<ProjectStore.ProjectRow>,
   refreshed: Ref.Ref<number>,
+  options: DockerProjectContainers.DockerProjectContainersOptions = { namePrefix: PREFIX },
+  activity: ContainerActivity.ContainerActivityShape = ContainerActivity.makeServer(),
 ) =>
-  DockerProjectContainers.layer({ namePrefix: PREFIX }).pipe(
+  DockerProjectContainers.layer(options).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectStore.ProjectStoreV2)({
@@ -124,14 +133,18 @@ const harness = (
         }),
         ServerSettings.layerTest(),
         ServerConfig.layerTest(baseDir, baseDir),
-        Layer.effectDiscard(
-          Effect.flatMap(
-            SqlClient.SqlClient,
-            (sql) =>
-              sql`CREATE TABLE orchestration_v2_projection_threads (payload_json TEXT, project_id TEXT, deleted_at TEXT)`,
-          ),
-        ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        Layer.succeed(ContainerActivity.ContainerActivity, activity),
       ),
+    ),
+    Layer.provideMerge(
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, payload_json TEXT, project_id TEXT, deleted_at TEXT)`;
+          yield* sql`CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT)`;
+          yield* sql`CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT)`;
+        }),
+      ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" }))),
     ),
     Layer.provideMerge(ProcessRunner.layer),
     Layer.provideMerge(nodeLayer),
@@ -476,6 +489,154 @@ describe.runIf(enabled)("Docker project containers against real Docker", () => {
           expect(gone.code).not.toBe(0);
         }).pipe(Effect.provide(harness(scratch, row, refreshed)));
       }).pipe(Effect.scoped, Effect.provide(nodeLayer)),
+    { timeout: 1_800_000 },
+  );
+
+  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- Builds a Docker image when its cache is cold, then waits out real idle windows.
+  it.live(
+    "stops an inactive container on its own, never one in use, and starts it again",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const scratch = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ directory: scratchParent, prefix: "idle-" }),
+        );
+        const workspaceRoot = path.join(scratch, "project");
+        yield* fs.makeDirectory(workspaceRoot);
+        const idleProjectId = ProjectId.make("idle-docker-test");
+        const row = yield* Ref.make(
+          makeRow(workspaceRoot, { distro: "ubuntu", architecture: "native" }, idleProjectId),
+        );
+        const checked = yield* Queue.unbounded<void>();
+        // Waits until the idle check has run this many more times.
+        const checks = (count: number) =>
+          Effect.forEach(Array.from({ length: count }), () => Queue.take(checked), {
+            discard: true,
+          });
+        const activity = ContainerActivity.makeServer();
+        const options: DockerProjectContainers.DockerProjectContainersOptions = {
+          namePrefix: IDLE_PREFIX,
+          idleStopAfter: "4 seconds",
+          idleCheckEvery: "1 second",
+          afterIdleCheck: Queue.offer(checked, undefined).pipe(Effect.asVoid),
+        };
+        const snapshotOf = (service: ProjectContainers["Service"]) =>
+          service.changes.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.map((chunks) =>
+              Array.from(chunks)[0]?.find((snapshot) => snapshot.projectId === idleProjectId),
+            ),
+          );
+
+        yield* Effect.gen(function* () {
+          const service = yield* ProjectContainers;
+          const sql = yield* SqlClient.SqlClient;
+          const runner = yield* ProcessRunner.ProcessRunner;
+          const cleanup = Effect.gen(function* () {
+            yield* service.remove(idleProjectId).pipe(Effect.ignore);
+            const status = yield* service.dockerStatus;
+            const dockerPath = (yield* runner.run({
+              command: "sh",
+              args: ["-c", "command -v docker"],
+            })).stdout.trim();
+            yield* runner.run({
+              command: dockerPath,
+              args: [
+                "image",
+                "rm",
+                imageBuild(
+                  {
+                    distro: "ubuntu",
+                    architecture: status.architecture ?? "arm64",
+                    uid: process.getuid?.() ?? 0,
+                    gid: process.getgid?.() ?? 0,
+                  },
+                  `${IDLE_PREFIX}-project`,
+                ).tag,
+              ],
+            });
+          }).pipe(Effect.ignore);
+          yield* Effect.gen(function* () {
+            expect((yield* service.start(idleProjectId)).applied).toBe(true);
+            const target = Option.getOrThrow(yield* service.ensureForProject(idleProjectId));
+            const isRunning = runner
+              .run({
+                command: target.dockerPath,
+                args: ["inspect", "--format", "{{.State.Running}}", target.containerName],
+              })
+              .pipe(Effect.map((result) => result.stdout.trim() === "true"));
+
+            // A terminal of the project, as the server opens one, inside the container.
+            const manager = yield* TerminalManager.makeWithOptions({
+              logsDir: path.join(scratch, "terminal-logs"),
+              ptyAdapter: yield* PtyAdapter.PtyAdapter,
+              subprocessPollIntervalMs: 200,
+              resolveContainer: service.ensureForPath,
+            }).pipe(Effect.provideService(ContainerActivity.ContainerActivity, activity));
+            const exited = yield* Deferred.make<void>();
+            const busy = yield* Deferred.make<void>();
+            yield* manager.subscribe((event) =>
+              event.type === "exited"
+                ? Deferred.succeed(exited, undefined).pipe(Effect.asVoid)
+                : event.type === "activity" && event.hasRunningSubprocess
+                  ? Deferred.succeed(busy, undefined).pipe(Effect.asVoid)
+                  : Effect.void,
+            );
+            const terminal = { threadId: "thread-idle", terminalId: "default" };
+            expect(
+              (yield* manager.open({ ...terminal, cwd: workspaceRoot, cols: 100, rows: 30 }))
+                .status,
+            ).toBe("running");
+
+            // A command running in the terminal, silent for longer than the window, keeps it.
+            yield* manager.write({ ...terminal, data: "sleep 600\r" });
+            yield* Deferred.await(busy);
+            yield* checks(8);
+            expect(yield* isRunning).toBe(true);
+            expect((yield* activity.terminals(target.containerName)).commandRunning).toBe(true);
+
+            // So does a run in one of the project's threads, waiting on a model with no process
+            // doing anything inside.
+            yield* manager.write({ ...terminal, data: "\u0003" });
+            yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('thread-idle', '{}', ${idleProjectId}, NULL)`;
+            yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES ('thread-idle', 'running')`;
+            yield* checks(8);
+            expect(yield* isRunning).toBe(true);
+            expect((yield* activity.terminals(target.containerName)).commandRunning).toBe(false);
+
+            // Once the run finishes and nothing else happens, it stops on its own, saying why,
+            // and the terminal's shell ends as on a manual stop.
+            yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
+            const stopped = yield* service.changes.pipe(
+              Stream.map((list) => list.find((snapshot) => snapshot.projectId === idleProjectId)),
+              Stream.filter((snapshot) => snapshot?.phase === "stopped"),
+              Stream.take(1),
+              Stream.runCollect,
+              Effect.timeoutOrElse({
+                duration: "60 seconds",
+                orElse: () => Effect.die(new Error("the container did not stop on its own")),
+              }),
+            );
+            expect(Array.from(stopped)[0]?.detail).toBe("Stopped after 4 seconds of inactivity.");
+            expect(yield* isRunning).toBe(false);
+            yield* Deferred.await(exited);
+
+            // The next turn starts it again, and the reason goes.
+            Option.getOrThrow(yield* service.ensureForProject(idleProjectId));
+            expect(yield* isRunning).toBe(true);
+            const started = yield* snapshotOf(service);
+            expect(started?.phase).toBe("running");
+            expect(started?.detail ?? null).toBeNull();
+          }).pipe(Effect.scoped, Effect.ensuring(cleanup));
+        }).pipe(Effect.provide(harness(scratch, row, Ref.makeUnsafe(0), options, activity)));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(nodeLayer, NodePtyAdapter.layer.pipe(Layer.provide(nodeLayer))),
+        ),
+      ),
     { timeout: 1_800_000 },
   );
 });
