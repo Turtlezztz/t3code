@@ -541,7 +541,7 @@ export function sidebarCardHeightRem(input: {
   reservesWrappedTitle: boolean;
 }): number {
   return (
-    (16 +
+    (8 +
       20 +
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
@@ -2002,7 +2002,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             unstyled contents would overflow a fixed height onto the next card. */}
         <div
           className={cn(
-            "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
+            "relative z-10 px-(--sidebar-row-content-inset) py-1",
             titleGrows ? "min-h-(--sidebar-card-height)" : "h-(--sidebar-card-height)",
           )}
           style={{ "--sidebar-card-height": cardHeight } as CSSProperties}

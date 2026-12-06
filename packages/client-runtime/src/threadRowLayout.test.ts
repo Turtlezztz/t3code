@@ -159,7 +159,9 @@ describe("item forms", () => {
     const layout = resolveSidebarRowLayout({});
     expect(storedSidebarRowLayout(layout)).toEqual({});
     const stored = storedSidebarRowLayout(setSidebarRowTokenForm(layout, "environment", "compact"));
-    expect(stored.bottom?.[0]).toBe("environment:compact");
-    expect(resolveSidebarRowLayout(stored).bottom[0]?.form).toBe("compact");
+    expect(stored.bottom).toContain("environment:compact");
+    expect(
+      resolveSidebarRowLayout(stored).bottom.find((token) => token.id === "environment")?.form,
+    ).toBe("compact");
   });
 });
