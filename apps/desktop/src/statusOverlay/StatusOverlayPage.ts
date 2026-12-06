@@ -137,8 +137,9 @@ html, body {
   position: relative; display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px;
   white-space: nowrap;
 }
+/* The box stays put when the sprite is resized, so the capsule never changes size. */
 .art {
-  flex: none; font: 600 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre;
+  flex: none; display: flex; align-items: center; justify-content: center; width: 28px; height: 24px;
   color: var(--waiting);
 }
 .art.approval, .art.input { color: var(--attention); }
@@ -148,7 +149,6 @@ html, body {
 .art.limited { color: var(--limited); }
 .mini .badge { min-width: 15px; height: 15px; font-size: 9.5px; }
 .mini .warn { font-size: 10.5px; }
-.pill .art { margin-right: 1px; }
 .grab { cursor: grab; }
 .dragging, .dragging * { cursor: grabbing !important; }
 .panel { position: relative; width: 340px; padding: 0 6px 6px; }
@@ -242,13 +242,44 @@ const key = (t) => t.environmentId + "/" + t.threadId;
 const needsYou = (t) => t.status === "approval" || t.status === "input";
 const windowName = (l) => (l.window === "weekly" ? COPY.weekly : COPY.session);
 
-const ART = {
-  approval: "(O_O) !", input: "(O_O) ?", failed: "(x_x)", limited: "(;_;)", done: "(^_^)",
-  idle: "(-_-) zZ",
+// A 14x12 pixel cat; "#" is fur, and each mood clears eye pixels and may add a mark.
+const CAT = [
+  ".#.....#......", ".##...##......", ".#######......", "#########.....",
+  "#########.....", "#########.....", ".#######......", "..#####.......",
+  ".#######......", ".########.....", ".########.....", ".##.#.##......",
+];
+const TAILS = [
+  [[10, 9], [10, 10], [9, 11], [8, 11], [7, 11], [6, 12]],
+  [[10, 9], [10, 10], [10, 11], [9, 12], [8, 12], [7, 12]],
+];
+const EYES = {
+  open: [[3, 2], [4, 2], [3, 6], [4, 6]],
+  shut: [[4, 1], [4, 2], [4, 6], [4, 7]],
+  happy: [[3, 2], [4, 1], [4, 3], [3, 6], [4, 5], [4, 7]],
+  dead: [[3, 1], [3, 3], [4, 2], [5, 1], [5, 3], [3, 5], [3, 7], [4, 6], [5, 5], [5, 7]],
+  sad: [[3, 1], [4, 2], [3, 7], [4, 6], [5, 2], [6, 2]],
 };
-const SPIN = "|/-\\";
-// Every frame is the same width, so the window never resizes while it animates.
-const workingFrame = () => "(" + (frame % 16 === 15 ? "-_-" : "o_o") + ") " + SPIN[frame % SPIN.length];
+const MARKS = { "!": ["#", "#", "#", ".", "#"], "?": ["##.", "..#", ".#.", "...", ".#."], z: ["###", ".#.", "###"] };
+const LOOK = {
+  approval: ["open", "!"], input: ["open", "?"], working: ["open", null], done: ["happy", null],
+  failed: ["dead", null], limited: ["sad", null], idle: ["shut", "z"],
+};
+const plot = (on, rows, dx) =>
+  rows.forEach((r, y) => [...r].forEach((c, x) => { if (c === "#") on.add(y + "," + (x + dx)); }));
+// Working wags its tail and blinks now and then; the sprite never changes size.
+function catSvg(m) {
+  const [eyes, mark] = LOOK[m];
+  const working = m === "working";
+  const on = new Set();
+  plot(on, CAT, 0);
+  for (const [y, x] of EYES[working && frame % 16 === 15 ? "shut" : eyes]) on.delete(y + "," + x);
+  for (const [y, x] of TAILS[working ? (frame >> 1) % 2 : 0]) on.add(y + "," + x);
+  if (mark) plot(on, MARKS[mark], 14 - MARKS[mark][0].length);
+  let d = "";
+  for (const k of on) { const [y, x] = k.split(","); d += "M" + x + " " + y + "h1v1h-1z"; }
+  return '<svg width="21" height="18" viewBox="0 0 14 12" shape-rendering="crispEdges">' +
+    '<path fill="currentColor" d="' + d + '"/></svg>';
+}
 
 /** What the face shows: anything asking for you, else anything running, else how the last chat ended. */
 function mood() {
@@ -262,8 +293,7 @@ function mood() {
   return "idle";
 }
 
-const artHtml = (m) =>
-  '<span class="art ' + m + '">' + esc(m === "working" ? workingFrame() : ART[m]) + "</span>";
+const artHtml = (m) => '<span class="art ' + m + '">' + catSvg(m) + "</span>";
 
 function warnHtml() {
   const lowest = snapshot.limits.reduce((a, l) => (a === null || l.leftPercent < a.leftPercent ? l : a), null);
@@ -380,8 +410,8 @@ function syncTicker() {
   if (animate && ticker === 0) {
     ticker = setInterval(() => {
       frame += 1;
-      const text = workingFrame();
-      for (const el of root.querySelectorAll(".art.working")) el.textContent = text;
+      const svg = catSvg("working");
+      for (const el of root.querySelectorAll(".art.working")) el.innerHTML = svg;
     }, 220);
   } else if (!animate && ticker !== 0) {
     clearInterval(ticker);
