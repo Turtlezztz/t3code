@@ -127,17 +127,6 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
     return () => ipcRenderer.removeListener(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
   },
-  statusOverlay: {
-    publish: (snapshot) => ipcRenderer.invoke(IpcChannels.STATUS_OVERLAY_PUBLISH_CHANNEL, snapshot),
-    onAction: (listener) => {
-      const handler = (_event: Electron.IpcRendererEvent, action: unknown) => {
-        if (typeof action !== "object" || action === null) return;
-        listener(action as Parameters<typeof listener>[0]);
-      };
-      ipcRenderer.on(IpcChannels.STATUS_OVERLAY_ACTION_CHANNEL, handler);
-      return () => ipcRenderer.removeListener(IpcChannels.STATUS_OVERLAY_ACTION_CHANNEL, handler);
-    },
-  },
   onTrackpadScrollBegin: (listener) => {
     const handler = () => listener();
     ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_BEGIN_CHANNEL, handler);

@@ -807,13 +807,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification toast popup completion input approval failure")],
   },
   {
-    id: "status-overlay",
-    title: msg("Status overlay"),
-    to: "/settings/general",
-    searchTerms: [msg("overlay floating pill island status approval usage limit glass")],
-    desktopOnly: true,
-  },
-  {
     id: "language",
     title: msg("Language"),
     to: "/settings/general",
